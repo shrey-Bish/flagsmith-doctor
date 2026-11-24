@@ -38,6 +38,11 @@ def main(argv: list[str] | None = None) -> int:
     rp = sub.add_parser("report", help="Open the report card page in your browser.")
     rp.add_argument("--port", type=int, default=8765, help="Port on this computer (default 8765)")
     rp.add_argument("--no-open", action="store_true", help="Don't open the browser.")
+    fx = sub.add_parser("fix", help="Show what a fix will do, and apply it once you approve.")
+    fx.add_argument("fix_id", choices=["login", "storage", "network"])
+    fx.add_argument("--yes", "-y", action="store_true", help="Approve without asking.")
+    un = sub.add_parser("undo", help="Undo a fix Doctor applied.")
+    un.add_argument("fix_id", choices=["login", "storage", "network"])
     st = sub.add_parser("selftest", help="Run a live round trip: flip a test switch and send a test A/B result.")
     st.add_argument(
         "--environment",
@@ -62,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.command == "check":
             return _check(admin, args, paint)
+        if args.command in ("fix", "undo"):
+            return _fix(admin, args, paint)
         if args.command == "report":
             from .web import serve
 
@@ -91,7 +98,7 @@ def _check(admin: FlagsmithAdmin, args, paint) -> int:
         print(f"  {r.line}")
         if r.status in (RED, AMBER):
             if r.fix:
-                print(paint(DIM, "  Doctor can fix this for you once you approve (coming soon)."))
+                print(paint(DIM, f"  Doctor can fix this once you approve: flagsmith-doctor fix {r.fix}"))
             for i, s in enumerate(r.steps, 1):
                 print(paint(DIM, f"  {i}. {s}"))
         if args.evidence:
@@ -100,6 +107,36 @@ def _check(admin: FlagsmithAdmin, args, paint) -> int:
         print()
     print(paint(DIM, "Run `flagsmith-doctor selftest` to test a real switch flip and A/B result end to end."))
     return 1 if any(r.status == RED for r in results) else 0
+
+
+def _fix(admin: FlagsmithAdmin, args, paint) -> int:
+    from .fixes import FixError, apply_fix, plan_fix, undo_fix
+
+    try:
+        ctx = build_context(admin)
+        if args.command == "undo":
+            print(paint(COLORS[GREEN], "✓ " + undo_fix(args.fix_id, ctx)))
+            return 0
+        plan = plan_fix(args.fix_id, ctx)
+        print(paint(BOLD, plan.title) + paint(DIM, "  · nothing changes until you say so\n"))
+        print(plan.summary + "\n")
+        for ch in plan.changes:
+            print(f"  {ch.label}: {paint(DIM, ch.before)} → {paint(COLORS[GREEN], ch.after)}")
+        print("\n  Stays the same: " + "; ".join(plan.same))
+        print("  " + plan.time)
+        print(paint(DIM, "\n" + "\n".join("  " + line for line in plan.tech.splitlines()) + "\n"))
+        if not args.yes:
+            answer = input("Approve this fix? [y/N] ").strip().lower()
+            if answer not in ("y", "yes"):
+                print("Nothing changed.")
+                return 1
+        print(paint(DIM, "Fixing…"))
+        print(paint(COLORS[GREEN], "✓ " + apply_fix(plan, ctx)))
+        print(paint(DIM, f"Undo any time with: flagsmith-doctor undo {plan.id}"))
+        return 0
+    except FixError as e:
+        print(paint(COLORS[RED], f"✗ {e}"))
+        return 1
 
 
 def _selftest(admin: FlagsmithAdmin, env, args, paint) -> int:

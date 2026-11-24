@@ -46,10 +46,18 @@ def ctx(containers=None, storage=None, envs=(DEV,), running=None) -> Context:
     return c
 
 
+LOGIN_PAGE = {"value": "http://localhost:8000/oauth/authorize/"}
+
+
 @pytest.fixture(autouse=True)
 def server_answers(monkeypatch):
+    LOGIN_PAGE["value"] = "http://localhost:8000/oauth/authorize/"
+
     class Ok:
         status_code = 200
+
+        def json(self):
+            return {"authorization_endpoint": LOGIN_PAGE["value"]}
 
     monkeypatch.setattr(checks.requests, "get", lambda *a, **k: Ok())
 
@@ -65,6 +73,13 @@ def test_missing_frontend_url_is_red():
     del containers[0].env["FLAGSMITH_FRONTEND_URL"]
     r = checks.check_login_link(ctx(containers))
     assert r.status == RED and "localhost:8080" in r.line and r.fix == "login"
+
+
+def test_login_metadata_pointing_elsewhere_is_red_even_without_docker():
+    LOGIN_PAGE["value"] = "http://localhost:8080/oauth/authorize/"
+    r = checks.check_login_link(ctx(containers=None))
+    assert r.status == RED and "localhost:8080" in r.line
+    assert any("oauth-authorization-server" in e for e in r.evidence)
 
 
 def test_frontend_url_for_another_host_is_amber():
@@ -131,6 +146,8 @@ def test_stopped_helper_service():
 def test_without_docker_checks_say_so():
     c = ctx(containers=None)
     c.docker_problem = "Docker isn't installed on this computer."
+    assert checks.check_login_link(c).status == GREEN  # the login metadata still answers
+    LOGIN_PAGE["value"] = ""
     assert checks.check_login_link(c).status == UNKNOWN
     assert "couldn't look inside" in checks.check_network(c).line
 

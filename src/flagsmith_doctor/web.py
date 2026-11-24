@@ -5,12 +5,19 @@ the page in your browser. The page asks the server for:
 
 * ``GET /api/report``: run every check now and return the results as JSON;
 * ``GET /api/selftest?environment=<name>``: run the live self-test, sending
-  each step the moment it happens (Server-Sent Events).
+  each step the moment it happens (Server-Sent Events);
+* ``GET /api/fix/<id>/plan``, ``POST /api/fix/<id>/apply`` and
+  ``POST /api/fix/<id>/undo``: approve-to-fix.
+
+Anything that changes your server needs a token that only this page knows,
+and requests must be addressed to 127.0.0.1, so another website open in
+your browser can't trigger a fix.
 """
 
 from __future__ import annotations
 
 import json
+import secrets
 import threading
 import webbrowser
 from dataclasses import asdict
@@ -21,17 +28,30 @@ from urllib.parse import parse_qs, urlparse
 
 from .api import DoctorAPIError, FlagsmithAdmin
 from .checks import RED, build_context, run_checks, verdict
+from .fixes import FixError, apply_fix, can_undo, plan_fix, plan_json, undo_fix
 from .selftest import run_selftest
 
 
 def serve(admin: FlagsmithAdmin, port: int = 8765, open_browser: bool = True) -> None:
-    page = resources.files("flagsmith_doctor").joinpath("web/index.html").read_bytes()
-    lock = threading.Lock()  # one self-test at a time
+    token = secrets.token_urlsafe(24)
+    page = (
+        resources.files("flagsmith_doctor").joinpath("web/index.html").read_text().replace("__DOCTOR_TOKEN__", token)
+    ).encode()
+    lock = threading.Lock()  # one self-test or fix at a time
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (http.server naming)
             url = urlparse(self.path)
-            if url.path == "/":
+            if not self._local():
+                return
+            fix = url.path.removeprefix("/api/fix/").removesuffix("/plan")
+            if url.path.startswith("/api/fix/") and url.path.endswith("/plan"):
+                try:
+                    plan = plan_fix(fix, build_context(admin))
+                    self._json(plan_json(plan))
+                except (FixError, DoctorAPIError) as e:
+                    self._json({"error": str(e)}, 400)
+            elif url.path == "/":
                 self._send(200, "text/html; charset=utf-8", page)
             elif url.path == "/api/report":
                 self._json(_report(admin))
@@ -40,6 +60,42 @@ def serve(admin: FlagsmithAdmin, port: int = 8765, open_browser: bool = True) ->
                 self._selftest(wanted)
             else:
                 self._send(404, "text/plain", b"Not found")
+
+        def do_POST(self) -> None:  # noqa: N802
+            url = urlparse(self.path)
+            if not self._local():
+                return
+            if not secrets.compare_digest(self.headers.get("X-Doctor-Token", ""), token):
+                self._json({"error": "This request didn't come from Doctor's own page."}, 403)
+                return
+            parts = url.path.strip("/").split("/")  # api / fix / <id> / apply|undo
+            if len(parts) != 4 or parts[:2] != ["api", "fix"] or parts[3] not in ("apply", "undo"):
+                self._send(404, "text/plain", b"Not found")
+                return
+            fix_id, action = parts[2], parts[3]
+            if not lock.acquire(blocking=False):
+                self._json({"error": "Doctor is busy with something else. Try again in a moment."}, 409)
+                return
+            try:
+                ctx = build_context(admin)
+                if action == "apply":
+                    message = apply_fix(plan_fix(fix_id, ctx), ctx)
+                else:
+                    message = undo_fix(fix_id, ctx)
+                report = _report(admin)
+                self._json({"message": message, "report": report, "can_undo": can_undo(fix_id)})
+            except (FixError, DoctorAPIError) as e:
+                self._json({"error": str(e)}, 400)
+            finally:
+                lock.release()
+
+        def _local(self) -> bool:
+            """Refuse requests addressed to any other name (DNS rebinding)."""
+            host = self.headers.get("Host", "")
+            if host in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"):
+                return True
+            self._send(403, "text/plain", b"Doctor only answers on 127.0.0.1")
+            return False
 
         def _selftest(self, wanted: str | None) -> None:
             if not lock.acquire(blocking=False):
@@ -107,5 +163,5 @@ def _report(admin: FlagsmithAdmin) -> dict:
         "summary": sub,
         "has_red": any(r.status == RED for r in results),
         "environments": [e.name for e in ctx.environments],
-        "checks": [{**asdict(r), "shown_title": r.shown_title} for r in results],
+        "checks": [{**asdict(r), "shown_title": r.shown_title, "can_undo": bool(r.fix) and can_undo(r.fix)} for r in results],
     }

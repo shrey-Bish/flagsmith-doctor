@@ -86,24 +86,35 @@ def check_login_link(ctx: Context) -> CheckResult:
     r = CheckResult(
         "login", "Login link setting missing", "Login link setting in place", UNKNOWN, "", fix="login"
     )
-    api = ctx.container("api")
-    if api is None:
-        r.line = _cant_see_server(ctx)
-        return r
-    frontend = api.env.get("FLAGSMITH_FRONTEND_URL", "").strip()
-    domain = api.env.get("FLAGSMITH_DOMAIN", "").strip()
     here = _host(ctx.base_url)
-    r.evidence = [
-        f"Container {api.name}: FLAGSMITH_FRONTEND_URL = {frontend or '(not set; Flagsmith falls back to http://localhost:8080)'}",
-        f"Container {api.name}: FLAGSMITH_DOMAIN = {domain or '(not set)'}",
-    ]
-    if not frontend:
+    # What the command-line login really uses: Flagsmith's own login metadata.
+    login_page = _login_page(ctx.base_url)
+    if login_page:
+        r.evidence.append(f"{ctx.base_url}/.well-known/oauth-authorization-server says the login page is {login_page}")
+    api = ctx.container("api")
+    frontend = domain = ""
+    if api is not None:
+        frontend = api.env.get("FLAGSMITH_FRONTEND_URL", "").strip()
+        domain = api.env.get("FLAGSMITH_DOMAIN", "").strip()
+        r.evidence += [
+            f"Container {api.name}: FLAGSMITH_FRONTEND_URL = {frontend or '(not set; Flagsmith falls back to http://localhost:8080)'}",
+            f"Container {api.name}: FLAGSMITH_DOMAIN = {domain or '(not set)'}",
+        ]
+    if login_page and _host(login_page) != here:
+        r.status = RED
+        r.line = (
+            f"The command-line login sends people to {_host(login_page)}, a page that doesn't exist. "
+            f"Flagsmith is at {here}."
+        )
+    elif api is None and not login_page:
+        r.line = _cant_see_server(ctx)
+    elif api is not None and not frontend:
         r.status = RED
         r.line = (
             "Flagsmith doesn't know its own web address, so the command-line login sends "
             "people to localhost:8080, a page that doesn't exist."
         )
-    elif _host(frontend) != here:
+    elif frontend and _host(frontend) != here:
         r.status = AMBER
         r.line = f"Flagsmith thinks its address is {frontend}, but it's running at {ctx.base_url}."
     elif domain and _host(domain) != here:
@@ -347,6 +358,14 @@ def verdict(results: list[CheckResult]) -> tuple[str, str]:
 
 def _host(url: str) -> str:
     return urlparse(url if "//" in url else f"//{url}").netloc
+
+
+def _login_page(base_url: str) -> str:
+    try:
+        res = requests.get(f"{base_url}/.well-known/oauth-authorization-server", timeout=5)
+        return res.json().get("authorization_endpoint", "") if res.status_code == 200 else ""
+    except (requests.RequestException, ValueError):
+        return ""
 
 
 def _names(items: list[str]) -> str:

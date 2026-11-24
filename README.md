@@ -4,7 +4,7 @@ Check a self-hosted [Flagsmith](https://github.com/Flagsmith/flagsmith), explain
 
 Built by **Toggle Tribe** for the WeMakeDevs "Toggle Wars" hackathon (Track 3: Build on Open Source Flagsmith).
 
-> Work in progress. Done: the checks, the live self-test and the report card page. Coming next: approve-to-fix.
+> Work in progress. Done: the checks, the live self-test, the report card page and approve-to-fix.
 
 ## Report card page
 
@@ -54,6 +54,19 @@ uvx --from . flagsmith-doctor selftest --environment Development
 ```
 
 Exit code is 0 when the round trip works, 1 when it breaks, 2 when Doctor can't connect.
+
+## Approve-to-fix
+
+Doctor shows exactly what a fix will change, what stays the same and how long it takes, and changes nothing until you approve. Every fix can be undone.
+
+```sh
+flagsmith-doctor fix storage    # switch on experiment storage (API call, no restart)
+flagsmith-doctor fix login      # set FLAGSMITH_FRONTEND_URL in docker-compose.yml, restart
+flagsmith-doctor fix network    # bind published ports to 127.0.0.1, restart
+flagsmith-doctor undo login     # put it back
+```
+
+Fixes that edit `docker-compose.yml` save a copy next to it first (`docker-compose.yml.doctor-backup-<time>`), then run `docker compose up -d`. Undo restores that copy, and refuses if the file changed since the fix, so it never throws your own edits away. The report card page has the same **Fix this** and **Undo** buttons; changes from the page need a secret token only that page knows, so another website can't trigger them.
 
 ## Development
 

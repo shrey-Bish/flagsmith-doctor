@@ -21,6 +21,8 @@ class Container:
     exit_code: int
     env: dict[str, str] = field(default_factory=dict)
     published: list[tuple[str, str]] = field(default_factory=list)  # (host ip, host port)
+    compose_files: list[str] = field(default_factory=list)  # the setup file(s) it was started from
+    compose_project: str = ""
 
 
 class DockerUnavailable(Exception):
@@ -45,6 +47,8 @@ def flagsmith_containers() -> list[Container]:
         for bindings in (c.get("HostConfig", {}).get("PortBindings") or {}).values():
             for b in bindings or []:
                 published.append((b.get("HostIp", ""), b.get("HostPort", "")))
+        labels = c.get("Config", {}).get("Labels") or {}
+        files = labels.get("com.docker.compose.project.config_files", "")
         found.append(
             Container(
                 name=c.get("Name", "").lstrip("/"),
@@ -54,6 +58,8 @@ def flagsmith_containers() -> list[Container]:
                 exit_code=state.get("ExitCode", 0),
                 env=env,
                 published=published,
+                compose_files=[f for f in files.split(",") if f],
+                compose_project=labels.get("com.docker.compose.project", ""),
             )
         )
     return found

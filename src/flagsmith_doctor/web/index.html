@@ -114,6 +114,32 @@
   .outcome span { font-size: 18px; line-height: 1.5; max-width: 680px; }
   .outcome.good { background: var(--green-halo); color: oklch(0.3 0.07 152); }
   .outcome.bad { background: var(--red-halo); color: var(--red-ink); }
+  /* approve + after */
+  .narrow { max-width: 820px; margin: 0 auto; padding-top: 36px; display: flex; flex-direction: column; gap: 26px; }
+  .back { border: none; background: none; padding: 0; font-size: 15px; font-weight: 600; color: var(--ink-3); align-self: flex-start; }
+  .big-title { font-family: var(--serif); font-size: 64px; line-height: 1.02; letter-spacing: -0.02em; }
+  .fixcard { background: var(--card); border: 1px solid var(--line); border-radius: 24px; overflow: hidden; }
+  .fixcard-head { display: flex; align-items: center; gap: 14px; padding: 20px 24px; border-bottom: 1px solid var(--line); font-size: 19px; font-weight: 600; }
+  .fixcard-body { padding: 24px; display: flex; flex-direction: column; gap: 22px; }
+  .summary { font-size: 18px; line-height: 1.55; margin: 0; }
+  .change-label { font-size: 14px; font-weight: 600; color: var(--ink-3); display: block; margin-bottom: 8px; }
+  .now-after { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); gap: 14px; align-items: center; }
+  .box { padding: 14px 18px; border-radius: 14px; display: flex; flex-direction: column; gap: 4px; }
+  .box small { font-family: var(--mono); font-size: 12px; letter-spacing: .05em; }
+  .box span { font-size: 17px; font-weight: 600; }
+  .box.now { background: var(--soft); color: var(--muted); } .box.now span { text-decoration: line-through; font-weight: 500; }
+  .box.after { background: var(--green-halo); color: var(--green-ink); }
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 22px; }
+  .two h4 { margin: 0 0 10px; font-size: 14px; color: var(--ink-3); font-weight: 600; }
+  .two li { list-style: none; font-size: 16px; line-height: 1.7; }
+  .two ul { padding: 0; margin: 0; }
+  .two p { margin: 0 0 8px; font-size: 16px; line-height: 1.5; }
+  pre.tech { margin: 10px 0 0; padding: 14px 16px; border-radius: 12px; background: var(--ink); color: #E9E5DA; font-family: var(--mono); font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; }
+  .verdict-line { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding: 22px 26px; border-radius: 20px; border: 1px dashed #D6CEBC; }
+  .verdict-line .was { font-family: var(--serif); font-size: 34px; color: var(--muted); text-decoration: line-through; }
+  .verdict-line .now { font-family: var(--serif); font-size: 38px; display: flex; align-items: center; gap: 10px; }
+  .verdict-line .now i { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
+  .busy { font-size: 16px; color: var(--ink-3); }
   @media (max-width: 640px) { .verdict-word { font-size: 84px; } .test-title { font-size: 52px; } .panel { grid-column: 1 / 4; } }
 </style>
 </head>
@@ -134,6 +160,9 @@
     <section id="report">
       <div id="report-body" class="loading">Running the checks…</div>
     </section>
+
+    <section id="approve" hidden><div class="narrow" id="approve-body"></div></section>
+    <section id="after" hidden><div class="narrow" id="after-body"></div></section>
 
     <section id="test" hidden>
       <div class="test-head">
@@ -183,14 +212,14 @@ const COLORS = {
 };
 const STEP_TITLES = ['Make a test switch', 'Flip it on', 'The test app hears about it',
                      'Send a test A/B result', 'It arrives on your server', 'Tidy up'];
-let report = null, open = {}, checkedAt = null;
+const TOKEN = '__DOCTOR_TOKEN__';  // filled in by Doctor's server; required for any change
+let report = null, open = {}, checkedAt = null, plan = null, beforeVerdict = null;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $ = id => document.getElementById(id);
 
 function show(screen) {
-  $('report').hidden = screen !== 'report';
-  $('test').hidden = screen !== 'test';
+  for (const s of ['report', 'test', 'approve', 'after']) $(s).hidden = screen !== s;
   $('tab-report').classList.toggle('on', screen === 'report');
   $('tab-test').classList.toggle('on', screen === 'test');
   window.scrollTo(0, 0);
@@ -251,9 +280,10 @@ function renderCheck(c) {
   const bad = c.status === 'red' || c.status === 'amber';
   const panel = open[c.id];
   let actions = '';
-  if (bad && c.fix) actions += `<button class="btn small" disabled title="Approve-to-fix is being built next">Fix this</button>`;
+  if (bad && c.fix) actions += `<button class="btn small" onclick="openFix('${c.id}')">Fix this</button>`;
   if (bad && c.steps.length) actions += `<button class="btn ghost small" onclick="toggle('${c.id}','steps')">${panel === 'steps' ? 'Hide steps' : 'Show me how'}</button>`;
   if (c.status === 'green') actions += `<span class="nothing">Nothing to do</span>`;
+  if (c.can_undo) actions += `<button class="link" onclick="undoFix('${c.fix}')">Undo fix</button>`;
   actions += `<button class="link" onclick="toggle('${c.id}','evidence')">${panel === 'evidence' ? 'Hide' : 'How Doctor knows'}</button>`;
 
   let extra = '';
@@ -277,6 +307,102 @@ function renderCheck(c) {
 
 function toggle(id, what) {
   open[id] = open[id] === what ? null : what;
+  renderReport();
+}
+
+// ---- approve-to-fix ---------------------------------------------------------
+async function post(path) {
+  const res = await fetch(path, { method: 'POST', headers: { 'X-Doctor-Token': TOKEN } });
+  return res.json();
+}
+
+async function openFix(id) {
+  show('approve');
+  $('approve-body').innerHTML = '<div class="loading">Working out what this fix will do…</div>';
+  plan = await (await fetch(`/api/fix/${id}/plan`)).json();
+  if (plan.error) {
+    $('approve-body').innerHTML = `<button class="back" onclick="show('report')">← Report card</button><div class="error">${esc(plan.error)}</div>`;
+    return;
+  }
+  const check = report.checks.find(c => c.fix === id);
+  const col = COLORS[check ? check.status : 'amber'];
+  $('approve-body').innerHTML = `
+    <button class="back" onclick="show('report')">← Report card</button>
+    <div><span class="eyebrow">Nothing changes until you say so</span>
+      <div class="big-title">Here’s what this fix will do.</div></div>
+    <div class="fixcard">
+      <div class="fixcard-head"><span class="check-dot" style="background:${col.dot};box-shadow:0 0 0 7px ${col.halo}"></span>${esc(plan.title)}</div>
+      <div class="fixcard-body">
+        <p class="summary">${esc(plan.summary)}</p>
+        ${plan.changes.map(ch => `<div><span class="change-label">${esc(ch.label)}</span>
+          <div class="now-after"><div class="box now"><small>NOW</small><span>${esc(ch.before)}</span></div><span>→</span>
+          <div class="box after"><small>AFTER</small><span>${esc(ch.after)}</span></div></div></div>`).join('')}
+        <div class="two">
+          <div><h4>Stays exactly the same</h4><ul>${plan.same.map(x => `<li>✓ ${esc(x)}</li>`).join('')}</ul></div>
+          <div><h4>Good to know</h4><p>${esc(plan.time)}</p>
+            <p>${plan.restarts ? 'Doctor saves a copy of your setup file first, so you can undo this any time.' : 'You can undo this any time from the report card.'}</p></div>
+        </div>
+        <div><button class="link" onclick="this.nextElementSibling.hidden = !this.nextElementSibling.hidden">Technical details</button>
+          <pre class="tech" hidden>${esc(plan.tech)}</pre></div>
+      </div>
+    </div>
+    <div class="row-buttons" id="approve-buttons">
+      <button class="btn" onclick="applyFix()">Approve and fix</button>
+      <button class="btn ghost" onclick="show('report')">Cancel</button>
+    </div>`;
+}
+
+async function applyFix() {
+  beforeVerdict = report.verdict;
+  $('approve-buttons').innerHTML = `<span class="busy">Fixing${plan.restarts ? ' and restarting Flagsmith, about 30 seconds' : ''}…</span>`;
+  const res = await post(`/api/fix/${plan.id}/apply`);
+  if (res.error) {
+    $('approve-buttons').innerHTML = `<div class="error" style="margin:0">${esc(res.error)}</div>`;
+    return;
+  }
+  report = res.report;
+  checkedAt = new Date();
+  renderReport();
+  renderAfter(res.message);
+}
+
+function renderAfter(message) {
+  show('after');
+  const check = report.checks.find(c => c.fix === plan.id);
+  const fixed = check && check.status === 'green';
+  const col = COLORS[check ? check.status : 'unknown'];
+  const worst = ['red', 'amber'].find(s => report.checks.some(c => c.status === s)) || 'green';
+  const next = report.checks.find(c => c.fix && (c.status === 'red' || c.status === 'amber'));
+  $('after-body').innerHTML = `
+    <div><span class="eyebrow">Fix applied · checked again</span>
+      <div class="big-title">${fixed ? 'That’s fixed.' : 'Not fixed yet.'}</div></div>
+    <div class="check" style="grid-template-columns:auto minmax(0,1fr)">
+      <span class="check-dot" style="background:${col.dot};box-shadow:0 0 0 7px ${col.halo}"></span>
+      <div><div class="check-title"><b>${esc(check ? check.shown_title : plan.title)}</b>
+        <span class="badge" style="color:${col.ink};background:${col.halo}">${col.word}</span></div>
+        <div class="check-line">${esc(check ? check.line : '')}</div></div>
+    </div>
+    <p class="summary" style="color:var(--ink-3)">${esc(message)}</p>
+    <div class="verdict-line"><span class="question" style="margin:0">Ready to go live?</span>
+      <span class="was">${esc(beforeVerdict.replace('.', ''))}</span><span>→</span>
+      <span class="now"><i style="background:${COLORS[worst].dot}"></i>${esc(report.verdict.replace('.', ''))}</span></div>
+    <div class="row-buttons">
+      ${next ? `<button class="btn" onclick="openFix('${next.fix}')">Fix next: ${esc(next.shown_title)}</button>` : ''}
+      <button class="btn ghost" onclick="show('report')">Back to report card</button>
+      <button class="link" onclick="undoFix('${plan.id}')">Undo this fix</button>
+    </div>`;
+}
+
+async function undoFix(id) {
+  const label = { storage: 'experiment storage', login: 'the login link setting', network: 'the network setting' }[id] || id;
+  if (!confirm(`Undo the fix for ${label}?` + (id === 'storage' ? '' : ' Flagsmith will restart once.'))) return;
+  show('report');
+  $('report-body').className = 'loading';
+  $('report-body').textContent = 'Undoing the fix…';
+  const res = await post(`/api/fix/${id}/undo`);
+  if (res.error) { alert(res.error); await loadReport(); return; }
+  report = res.report;
+  checkedAt = new Date();
   renderReport();
 }
 
@@ -396,6 +522,8 @@ function stage(i, ok) {
 resetStage();
 loadReport().then(() => {
   // Deep link: #selftest opens the self-test, #selftest=Production also starts it there.
+  const f = location.hash.match(/^#fix=(\w+)$/);
+  if (f) { openFix(f[1]); return; }
   const m = location.hash.match(/^#selftest(?:=(.+))?$/);
   if (!m) return;
   show('test');
