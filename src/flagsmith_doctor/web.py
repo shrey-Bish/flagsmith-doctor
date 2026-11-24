@@ -113,7 +113,10 @@ def serve(admin: FlagsmithAdmin, port: int = 8765, open_browser: bool = True) ->
                     return
                 self._event("start", {"environment": env.name})
                 result = run_selftest(admin, env, on_step=lambda s: self._event("step", asdict(s)))
-                self._event("done", {"ok": result.ok, "summary": result.summary})
+                self._event("done", {
+                    "ok": result.ok, "level": result.level, "headline": result.headline, "summary": result.summary,
+                    "evidence": [e for step in result.steps for e in step.evidence],
+                })
             except (BrokenPipeError, ConnectionResetError):
                 pass  # the page was closed mid-test; the self-test still tidied up
             finally:

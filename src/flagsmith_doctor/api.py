@@ -65,9 +65,12 @@ class FlagsmithAdmin:
             )
 
     def _login(self, email: str, password: str) -> str:
-        data = self.request(
-            "POST", "auth/login/", {"email": email, "password": password}, auth=False
-        )
+        try:
+            data = self.request("POST", "auth/login/", {"email": email, "password": password}, auth=False)
+        except DoctorAPIError as e:
+            if e.status in (400, 401, 403):
+                raise DoctorAPIError("Flagsmith didn't accept that email and password.", e.status) from e
+            raise
         if not isinstance(data, dict) or "key" not in data:
             raise DoctorAPIError(
                 "Flagsmith accepted the login but sent no token back. "

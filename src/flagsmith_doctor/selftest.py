@@ -30,6 +30,10 @@ EVENT_NAME = "doctor_selftest"
 TEST_IDENTIFIER = "flagsmith-doctor"
 SWITCH_WAIT_SECONDS = 15
 EVENT_WAIT_SECONDS = 90
+LEFTOVER = (
+    f"Doctor leaves one test result named “{EVENT_NAME}” in experiment storage. It isn't linked "
+    "to any real experiment, and Flagsmith's API has no way to delete it."
+)
 POLL_SECONDS = 0.1  # the test app asks the SDK API, which is not rate limited
 STORAGE_POLL_SECONDS = 2  # the admin API is rate limited, so ask it slowly
 
@@ -40,6 +44,8 @@ class Step:
     ok: bool | None = None  # None = not run
     detail: str = ""
     seconds: float | None = None  # time since the test started
+    warn: bool = False  # failed, but nothing real is lost yet (amber, not red)
+    evidence: list[str] = field(default_factory=list)  # "How Doctor knows"
 
 
 @dataclass
@@ -54,14 +60,28 @@ class SelfTestResult:
         return all(s.ok for s in self.steps)
 
     @property
+    def level(self) -> str:
+        """ok, almost (only warnings: nothing real lost yet) or broken."""
+        failed = [s for s in self.steps if s.ok is False]
+        if not failed:
+            return "ok"
+        return "almost" if all(s.warn for s in failed) else "broken"
+
+    @property
+    def headline(self) -> str:
+        return {"ok": "Round trip works.", "almost": "Almost.", "broken": "Not yet."}[self.level]
+
+    @property
     def summary(self) -> str:
-        if self.ok:
+        if self.level == "ok":
             return (
                 "Everything made it there and back. The switch reached the test app "
                 f"in {_secs(self.switch_seconds)}, and the test result reached "
-                f"your own server in {_secs(self.event_seconds)}."
+                f"your own server in {_secs(self.event_seconds)}. {LEFTOVER}"
             )
         failed = next(s for s in self.steps if s.ok is False)
+        if self.level == "almost":
+            return f"Switches work. {failed.detail}"
         return f"The round trip broke at “{failed.title}”. {failed.detail}"
 
 
@@ -76,8 +96,8 @@ def run_selftest(
     app: Flagsmith | None = None
     name = f"doctor_selftest_{secrets.token_hex(3)}"
 
-    def step(title: str, ok: bool, detail: str) -> Step:
-        s = Step(title, ok, detail, round(time.monotonic() - start, 1))
+    def step(title: str, ok: bool, detail: str, warn: bool = False, evidence: list[str] | None = None) -> Step:
+        s = Step(title, ok, detail, round(time.monotonic() - start, 1), warn, evidence or [])
         result.steps.append(s)
         on_step(s)
         return s
@@ -131,12 +151,28 @@ def run_selftest(
         # 5. It arrives on your server
         if not storage:
             reply = _probe_events_api(admin.base_url, env.api_key)
-            step(
-                "It arrives on your server",
-                False,
-                f"Experiment storage is switched off in {env.name}, so your server threw the "
-                f"result away without telling the app. (The server answered: {reply})",
-            )
+            running = admin.running_experiments(env.api_key)
+            evidence = [
+                f"The events API answered: {reply}",
+                f"{env.name}: no experiment storage, {running} running experiment(s)",
+            ]
+            if running:
+                step(
+                    "It arrives on your server",
+                    False,
+                    f"Experiment storage is off in {env.name}, so the result was thrown away without "
+                    "telling the app. An A/B test is running here, so its results are being lost right now.",
+                    evidence=evidence,
+                )
+            else:
+                step(
+                    "It arrives on your server",
+                    False,
+                    f"Results would be lost once you start an A/B test in {env.name}: experiment storage "
+                    "is off there, so the test result was thrown away without telling the app.",
+                    warn=True,
+                    evidence=evidence,
+                )
             return result
         arrived = _wait_for(
             lambda: _received_since(admin.warehouse_connections(env.api_key), sent_wall),
@@ -165,11 +201,7 @@ def run_selftest(
         if feature_id is not None:
             try:
                 admin.delete_feature(env.project_id, feature_id)
-                note = (
-                    f" The one test result stays in experiment storage as “{EVENT_NAME}”."
-                    if result.event_seconds is not None
-                    else ""
-                )
+                note = f" {LEFTOVER}" if result.event_seconds is not None else ""
                 step("Tidy up", True, f"The test switch is deleted.{note}")
             except DoctorAPIError as e:
                 step("Tidy up", False, f"Could not delete “{name}”, please delete it by hand. {e}")

@@ -157,3 +157,11 @@ def test_verdict_wording():
     a = checks.CheckResult("y", "t", "ok", AMBER, "")
     assert verdict([r, a]) == ("Not yet.", "1 thing needs fixing first, and 1 is worth a look.")
     assert verdict([a])[0] == "Almost."
+
+
+def test_default_secrets_turn_red_when_open_to_the_network():
+    containers = healthy_containers(DJANGO_SECRET_KEY="secret")
+    assert checks.check_secrets(ctx(containers)).status == AMBER
+    containers[0].published = [("0.0.0.0", "8000")]
+    r = checks.check_secrets(ctx(containers))
+    assert r.status == RED and "anyone nearby" in r.line

@@ -31,6 +31,9 @@ UNDO_DIR = Path.home() / ".flagsmith-doctor" / "undo"
 MARK = "# added by Flagsmith Doctor"
 
 
+DOWNTIME = "Flagsmith will be offline for about 30 seconds while it restarts. Everyone will need to sign in again."
+
+
 class FixError(Exception):
     pass
 
@@ -52,6 +55,9 @@ class FixPlan:
     time: str
     tech: str
     restarts: bool = False
+    preview_label: str = ""  # e.g. "In docker-compose.yml, this line will be added:"
+    preview: list[str] = field(default_factory=list)  # the exact change, shown before Approve
+    downtime: str = ""  # shown as a warning before Approve
     data: dict = field(default_factory=dict)  # what apply() needs
 
 
@@ -77,6 +83,12 @@ def _plan_storage(ctx: Context) -> FixPlan:
         changes=[Change(f"Experiment storage ({e.name})", "Off", "On, kept in Flagsmith's own database") for e in off],
         same=["Your switches and their settings", "Everyone stays signed in", "Your app keeps working the whole time"],
         time="Takes a few seconds. No restart needed.",
+        preview_label="Doctor will make this call to your Flagsmith's API:",
+        preview=[
+            f'POST /api/v1/environments/{e.api_key}/warehouse-connections/  '
+            '{"warehouse_type": "postgres", "config": {"source": "flagsmith_database"}}'
+            for e in off
+        ],
         tech="\n".join(
             f'POST /api/v1/environments/{e.api_key}/warehouse-connections/  '
             '{"warehouse_type": "postgres", "config": {"source": "flagsmith_database"}}'
@@ -102,9 +114,12 @@ def _plan_login(ctx: Context) -> FixPlan:
         summary="Tell Flagsmith its own web address, so the command-line login and sign-in links open the right page.",
         changes=[Change("Flagsmith's own web address", current or "Not set (falls back to localhost:8080)", ctx.base_url)],
         same=["Your switches and their settings", "Your experiments and their results", "Your users' accounts"],
-        time="Takes about 30 seconds. Flagsmith restarts once, so you'll need to sign in again.",
+        time="Takes about 30 seconds.",
         tech=f"{path}\n" + _diff(text, new_text),
         restarts=True,
+        preview_label=_preview_label(path, text, new_text),
+        preview=_diff(text, new_text).splitlines(),
+        downtime=DOWNTIME,
         data={"file": str(path), "new_text": new_text, "project": api.compose_project},
     )
 
@@ -127,9 +142,12 @@ def _plan_network(ctx: Context) -> FixPlan:
         ),
         changes=[Change("Who can reach Flagsmith directly", "Anyone on your network", "Only this computer")],
         same=["Your switches and their settings", "Your experiments and their results", f"{_host(ctx.base_url)} keeps working on this computer"],
-        time="Takes about 30 seconds. Flagsmith restarts once, so you'll need to sign in again.",
+        time="Takes about 30 seconds.",
         tech=f"{path}\n" + _diff(text, new_text),
         restarts=True,
+        preview_label=_preview_label(path, text, new_text),
+        preview=_diff(text, new_text).splitlines(),
+        downtime=DOWNTIME,
         data={"file": str(path), "new_text": new_text, "project": api.compose_project},
     )
 
@@ -285,6 +303,15 @@ def _restart(path: Path, project: str, base_url: str) -> None:
             pass
         time.sleep(2)
     raise FixError("Flagsmith restarted but isn't answering yet. Give it a minute, then run Doctor again.")
+
+
+def _preview_label(path: Path, old: str, new: str) -> str:
+    diff = _diff(old, new).splitlines()
+    added = sum(line.startswith("+") for line in diff)
+    removed = sum(line.startswith("-") for line in diff)
+    if removed:
+        return f"In {path.name}, {'this line changes' if added == 1 else 'these lines change'} (− before, + after):"
+    return f"In {path.name}, {'this line will be added' if added == 1 else 'these lines will be added'}:"
 
 
 def _diff(old: str, new: str) -> str:

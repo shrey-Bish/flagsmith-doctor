@@ -58,13 +58,18 @@ def main(argv: list[str] | None = None) -> int:
     color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
     paint = (lambda code, text: f"{code}{text}{RESET}") if color else (lambda code, text: text)
 
+    api_key = os.environ.get("FLAGSMITH_API_KEY")
+    email = os.environ.get("FLAGSMITH_EMAIL")
+    password = os.environ.get("FLAGSMITH_PASSWORD")
+    if not api_key and not (email and password) and sys.stdin.isatty():
+        # First run without settings: ask, like the Flagsmith sign-in page would.
+        import getpass
+
+        print(paint(DIM, f"Sign in to your Flagsmith at {args.url} (or set FLAGSMITH_API_KEY)."))
+        email = email or input("Email: ").strip()
+        password = password or getpass.getpass("Password: ")
     try:
-        admin = FlagsmithAdmin(
-            args.url,
-            api_key=os.environ.get("FLAGSMITH_API_KEY"),
-            email=os.environ.get("FLAGSMITH_EMAIL"),
-            password=os.environ.get("FLAGSMITH_PASSWORD"),
-        )
+        admin = FlagsmithAdmin(args.url, api_key=api_key, email=email, password=password)
         if args.command == "check":
             return _check(admin, args, paint)
         if args.command in ("fix", "undo"):
@@ -122,8 +127,14 @@ def _fix(admin: FlagsmithAdmin, args, paint) -> int:
         print(plan.summary + "\n")
         for ch in plan.changes:
             print(f"  {ch.label}: {paint(DIM, ch.before)} → {paint(COLORS[GREEN], ch.after)}")
+        if plan.preview:
+            print("\n  " + plan.preview_label)
+            for line in plan.preview:
+                print("    " + paint(COLORS[GREEN] if line.startswith("+") else COLORS[RED] if line.startswith("-") else DIM, line))
         print("\n  Stays the same: " + "; ".join(plan.same))
         print("  " + plan.time)
+        if plan.downtime:
+            print(paint(COLORS[AMBER], "  ! " + plan.downtime))
         print(paint(DIM, "\n" + "\n".join("  " + line for line in plan.tech.splitlines()) + "\n"))
         if not args.yes:
             answer = input("Approve this fix? [y/N] ").strip().lower()
@@ -144,14 +155,17 @@ def _selftest(admin: FlagsmithAdmin, env, args, paint) -> int:
     print(paint(DIM, f"checking {args.url} · environment “{env.name}”\n"))
 
     def show(step: Step) -> None:
-        mark = paint(COLORS[GREEN], "✓") if step.ok else paint(COLORS[RED], "✗")
+        mark = paint(COLORS[GREEN], "✓") if step.ok else paint(COLORS[AMBER], "!") if step.warn else paint(COLORS[RED], "✗")
         print(f"{mark} {step.title:<30} {paint(DIM, f'+{step.seconds:.1f}s')}")
         print(f"  {paint(DIM, step.detail)}")
+        for e in step.evidence:
+            print(paint(DIM, f"  · {e}"))
 
     result = run_selftest(admin, env, on_step=show)
     print()
-    print(paint(COLORS[GREEN if result.ok else RED], ("Round trip works. " if result.ok else "Not yet. ") + result.summary))
-    return 0 if result.ok else 1
+    color = {"ok": GREEN, "almost": AMBER, "broken": RED}[result.level]
+    print(paint(COLORS[color], f"{result.headline} {result.summary}"))
+    return 1 if result.level == "broken" else 0
 
 
 if __name__ == "__main__":

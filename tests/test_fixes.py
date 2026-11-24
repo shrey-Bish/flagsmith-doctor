@@ -66,8 +66,8 @@ def test_undo_refuses_after_later_edits(tmp_path, monkeypatch):
     compose = tmp_path / "docker-compose.yml"
     compose.write_text(UPSTREAM)
     plan = fixes.FixPlan(
-        "network", "t", "s", [], [], "", "", True,
-        {"file": str(compose), "new_text": limit_ports(UPSTREAM), "project": "flagsmith"},
+        "network", "t", "s", [], [], "", "", restarts=True,
+        data={"file": str(compose), "new_text": limit_ports(UPSTREAM), "project": "flagsmith"},
     )
     monkeypatch.setattr(fixes, "_restart", lambda *a: None)
     ctx = type("Ctx", (), {"base_url": "http://localhost:8000"})()
@@ -83,3 +83,13 @@ def test_undo_refuses_after_later_edits(tmp_path, monkeypatch):
     compose.write_text(limit_ports(UPSTREAM))  # put it back to what the fix wrote
     fixes.undo_fix("network", ctx)
     assert compose.read_text() == UPSTREAM and not fixes.can_undo("network")
+
+
+def test_preview_names_the_exact_lines():
+    new = limit_ports(UPSTREAM)
+    label = fixes._preview_label(Path("docker-compose.yml"), UPSTREAM, new)
+    diff = fixes._diff(UPSTREAM, new).splitlines()
+    assert label.startswith("In docker-compose.yml, these lines change")
+    assert "-      - 8000:8000" in diff and "+      - 127.0.0.1:8000:8000" in diff
+    added = set_compose_env(UPSTREAM, "FLAGSMITH_FRONTEND_URL", "http://localhost:8000")
+    assert fixes._preview_label(Path("docker-compose.yml"), UPSTREAM, added) == "In docker-compose.yml, this line will be added:"

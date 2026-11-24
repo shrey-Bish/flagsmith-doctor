@@ -235,9 +235,20 @@ def check_secrets(ctx: Context) -> CheckResult:
     db_password = urlparse(api.env.get("DATABASE_URL", "")).password
     if db_password == "password" or (pg and pg.env.get("POSTGRES_PASSWORD") == "password"):
         found.append("the database password “password”")
-    if found:
+    open_ports = sorted({port for c in ctx.containers or [] for ip, port in c.published if ip in ("", "0.0.0.0", "::")})
+    if found and open_ports:
+        r.status = RED
+        r.line = (
+            f"Your setup still uses {_names(found)} it came with, and Flagsmith is open to every network "
+            f"(port {', '.join(open_ports)}), so anyone nearby could use them."
+        )
+        r.evidence.append(f"Ports open to every network: {', '.join(open_ports)}")
+    elif found:
         r.status = AMBER
-        r.line = f"Your setup still uses {_names(found)} it came with. Anyone who reads the setup file can use them."
+        r.line = (
+            f"Your setup still uses {_names(found)} it came with. Only this computer can reach Flagsmith, "
+            "so this is worth fixing before anyone else can."
+        )
     else:
         r.status = GREEN
         r.line = "None of the default secrets or passwords are in use."
