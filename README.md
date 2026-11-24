@@ -4,7 +4,27 @@ Check a self-hosted [Flagsmith](https://github.com/Flagsmith/flagsmith), explain
 
 Built by **Toggle Tribe** for the WeMakeDevs "Toggle Wars" hackathon (Track 3: Build on Open Source Flagsmith).
 
-> Work in progress. Today: the live self-test. Coming next: the checks, the report card page, and approve-to-fix.
+> Work in progress. Done: the checks and the live self-test. Coming next: the report card page and approve-to-fix.
+
+## Checks
+
+```sh
+flagsmith-doctor check          # the report card in your terminal
+flagsmith-doctor check --json   # the same, for scripts and CI
+```
+
+Doctor reads the live Flagsmith containers through Docker, so it sees the values your server really uses.
+
+| Check | What it catches |
+| --- | --- |
+| Login link setting | `FLAGSMITH_FRONTEND_URL` unset, so the CLI login opens localhost:8080; invite links pointing to the wrong address |
+| Experiment storage | Environments with no storage, where A/B results are dropped silently |
+| A/B results | Storage on but no results ever arrived, so the app is most likely sending them to Flagsmith's cloud |
+| Default secrets | `DJANGO_SECRET_KEY: secret`, `WAREHOUSE_CREDENTIALS_SECRET: secret`, database password `password` |
+| Network | Ports published to every network instead of only this computer |
+| Services | Web server, database setup, helper service (task processor) and database all running |
+
+Exit code is 1 when something needs fixing, 0 otherwise.
 
 ## Live self-test
 
@@ -25,6 +45,13 @@ uvx --from . flagsmith-doctor selftest --environment Development
 ```
 
 Exit code is 0 when the round trip works, 1 when it breaks, 2 when Doctor can't connect.
+
+## Development
+
+```sh
+uv venv && uv pip install -e . pytest
+.venv/bin/python -m pytest
+```
 
 ## License
 

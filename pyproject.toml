@@ -11,6 +11,9 @@ dependencies = [
     "requests>=2.28",
 ]
 
+[dependency-groups]
+dev = ["pytest>=8"]
+
 [project.scripts]
 flagsmith-doctor = "flagsmith_doctor.cli:main"
 

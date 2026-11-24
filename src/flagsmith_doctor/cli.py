@@ -1,17 +1,23 @@
-"""Command line: ``flagsmith-doctor selftest``."""
+"""Command line: ``flagsmith-doctor check`` and ``flagsmith-doctor selftest``."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sys
+from dataclasses import asdict
 
 from . import __version__
 from .api import DoctorAPIError, FlagsmithAdmin
+from .checks import AMBER, GREEN, RED, build_context, run_checks, verdict
 from .selftest import Step, run_selftest
 
-GREEN, RED, DIM, BOLD, RESET = "\033[32m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"
+COLORS = {RED: "\033[31m", AMBER: "\033[33m", GREEN: "\033[32m", "unknown": "\033[90m"}
+DIM, BOLD, RESET = "\033[2m", "\033[1m", "\033[0m"
+DOT = {RED: "●", AMBER: "●", GREEN: "●", "unknown": "○"}
+WORD = {RED: "Needs fixing", AMBER: "Worth a look", GREEN: "Healthy", "unknown": "Couldn't check"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -26,6 +32,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Your Flagsmith server (default: $FLAGSMITH_URL or http://localhost:8000)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+    ck = sub.add_parser("check", help="Run every check and print the report card.")
+    ck.add_argument("--json", action="store_true", help="Print the results as JSON.")
     st = sub.add_parser("selftest", help="Run a live round trip: flip a test switch and send a test A/B result.")
     st.add_argument(
         "--environment",
@@ -48,22 +56,52 @@ def main(argv: list[str] | None = None) -> int:
             email=os.environ.get("FLAGSMITH_EMAIL"),
             password=os.environ.get("FLAGSMITH_PASSWORD"),
         )
+        if args.command == "check":
+            return _check(admin, args, paint)
         env = admin.find_environment(args.environment)
     except DoctorAPIError as e:
-        print(paint(RED, f"✗ {e}"))
+        print(paint(COLORS[RED], f"✗ {e}"))
         return 2
+    return _selftest(admin, env, args, paint)
 
+
+def _check(admin: FlagsmithAdmin, args, paint) -> int:
+    results = run_checks(build_context(admin))
+    head, sub = verdict(results)
+    if args.json:
+        print(json.dumps({"verdict": head, "summary": sub, "checks": [asdict(r) for r in results]}, indent=2))
+        return 1 if any(r.status == RED for r in results) else 0
+
+    print(paint(BOLD, "Flagsmith Doctor") + paint(DIM, f" · checked {args.url}\n"))
+    worst = RED if any(r.status == RED for r in results) else AMBER if any(r.status == AMBER for r in results) else GREEN
+    dots = " ".join(paint(COLORS[r.status], DOT[r.status]) for r in results)
+    print(f"Ready to go live?  {paint(BOLD + COLORS[worst], head)}   {dots}")
+    print(paint(DIM, sub) + "\n")
+    for r in results:
+        print(f"{paint(COLORS[r.status], DOT[r.status])} {paint(BOLD, r.shown_title)}  {paint(COLORS[r.status], WORD[r.status])}")
+        print(f"  {r.line}")
+        if r.status in (RED, AMBER):
+            if r.fix:
+                print(paint(DIM, "  Doctor can fix this for you once you approve (coming soon)."))
+            for i, s in enumerate(r.steps, 1):
+                print(paint(DIM, f"  {i}. {s}"))
+        print()
+    print(paint(DIM, "Run `flagsmith-doctor selftest` to test a real switch flip and A/B result end to end."))
+    return 1 if any(r.status == RED for r in results) else 0
+
+
+def _selftest(admin: FlagsmithAdmin, env, args, paint) -> int:
     print(paint(BOLD, "Flagsmith Doctor · live self-test"))
     print(paint(DIM, f"checking {args.url} · environment “{env.name}”\n"))
 
     def show(step: Step) -> None:
-        mark = paint(GREEN, "✓") if step.ok else paint(RED, "✗")
+        mark = paint(COLORS[GREEN], "✓") if step.ok else paint(COLORS[RED], "✗")
         print(f"{mark} {step.title:<30} {paint(DIM, f'+{step.seconds:.1f}s')}")
         print(f"  {paint(DIM, step.detail)}")
 
     result = run_selftest(admin, env, on_step=show)
     print()
-    print(paint(GREEN if result.ok else RED, ("Round trip works. " if result.ok else "Not yet. ") + result.summary))
+    print(paint(COLORS[GREEN if result.ok else RED], ("Round trip works. " if result.ok else "Not yet. ") + result.summary))
     return 0 if result.ok else 1
 
 

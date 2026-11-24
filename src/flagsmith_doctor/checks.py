@@ -1,0 +1,321 @@
+"""The checks behind the report card.
+
+Each check looks at one thing that tripped us up while self-hosting
+Flagsmith, and answers in plain English:
+
+* status: red (needs fixing), amber (worth a look), green (healthy),
+  or unknown (Doctor couldn't look);
+* line: one sentence saying what's wrong and why it matters;
+* steps: how to sort it by hand, when Doctor can't fix it itself;
+* fix: the id of a safe fix Doctor can apply once you approve (built next).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+from urllib.parse import urlparse
+
+import requests
+
+from .api import DoctorAPIError, Environment, FlagsmithAdmin
+from .docker_info import Container, DockerUnavailable, flagsmith_containers
+
+RED, AMBER, GREEN, UNKNOWN = "red", "amber", "green", "unknown"
+
+
+@dataclass
+class CheckResult:
+    id: str
+    title: str  # the problem, shown while it isn't healthy
+    ok_title: str  # shown once it's healthy
+    status: str
+    line: str
+    steps: list[str] = field(default_factory=list)
+    minutes: int | None = None
+    fix: str | None = None
+
+    @property
+    def shown_title(self) -> str:
+        return self.ok_title if self.status == GREEN else self.title
+
+
+@dataclass
+class Context:
+    base_url: str
+    admin: FlagsmithAdmin
+    environments: list[Environment]
+    containers: list[Container] | None  # None = Docker couldn't be read
+    docker_problem: str = ""
+    _storage: dict[str, list[dict]] = field(default_factory=dict)
+
+    def container(self, role: str) -> Container | None:
+        for c in self.containers or []:
+            if c.role == role and c.state == "running":
+                return c
+        for c in self.containers or []:  # fall back to a stopped one
+            if c.role == role:
+                return c
+        return None
+
+    def storage(self, env: Environment) -> list[dict]:
+        if env.api_key not in self._storage:
+            self._storage[env.api_key] = self.admin.warehouse_connections(env.api_key)
+        return self._storage[env.api_key]
+
+
+def build_context(admin: FlagsmithAdmin) -> Context:
+    try:
+        containers, problem = flagsmith_containers(), ""
+    except DockerUnavailable as e:
+        containers, problem = None, str(e)
+    return Context(admin.base_url, admin, admin.environments(), containers, problem)
+
+
+# --- the checks ----------------------------------------------------------------
+
+
+def check_login_link(ctx: Context) -> CheckResult:
+    r = CheckResult(
+        "login", "Login link setting missing", "Login link setting in place", UNKNOWN, "", fix="login"
+    )
+    api = ctx.container("api")
+    if api is None:
+        r.line = _cant_see_server(ctx)
+        return r
+    frontend = api.env.get("FLAGSMITH_FRONTEND_URL", "").strip()
+    domain = api.env.get("FLAGSMITH_DOMAIN", "").strip()
+    here = _host(ctx.base_url)
+    if not frontend:
+        r.status = RED
+        r.line = (
+            "Flagsmith doesn't know its own web address, so the command-line login sends "
+            "people to localhost:8080, a page that doesn't exist."
+        )
+    elif _host(frontend) != here:
+        r.status = AMBER
+        r.line = f"Flagsmith thinks its address is {frontend}, but it's running at {ctx.base_url}."
+    elif domain and _host(domain) != here:
+        r.status = AMBER
+        r.line = f"Invite emails link to {domain}, but Flagsmith is at {here}."
+    else:
+        r.status = GREEN
+        r.line = f"Sign-in and invite links open {here}."
+    return r
+
+
+def check_storage(ctx: Context) -> CheckResult:
+    r = CheckResult(
+        "storage", "Experiment storage switched off", "Experiment storage switched on", UNKNOWN, "", fix="storage"
+    )
+    off = [e.name for e in ctx.environments if not ctx.storage(e)]
+    if off:
+        r.status = RED
+        r.line = (
+            f"Off in {_names(off)}. Your server has nowhere to keep A/B results there, "
+            "so they go missing without any warning."
+        )
+    else:
+        r.status = GREEN
+        r.line = "Your server is saving experiment results in every environment."
+    return r
+
+
+def check_ab_results(ctx: Context) -> CheckResult:
+    r = CheckResult(
+        "ab",
+        "A/B test data is going to the cloud, not your server",
+        "A/B test data stays on your server",
+        UNKNOWN,
+        "",
+        minutes=5,
+        steps=[
+            "Open the file in your app where Flagsmith is set up. This is in your app's code, not on the Flagsmith server.",
+            f"Add one setting so experiment results go to {ctx.base_url}/api/ instead of the default, "
+            "events.api.flagsmith.com. In Python: EventProcessorConfig(events_api_url=...).",
+            "Restart your app, then run Doctor again.",
+        ],
+    )
+    blocked = [e.name for e in ctx.environments if not ctx.storage(e)]
+    silent = [
+        e.name
+        for e in ctx.environments
+        if ctx.storage(e) and not any(c.get("total_events_received") for c in ctx.storage(e))
+    ]
+    if silent:
+        r.status = RED
+        r.line = (
+            f"No A/B results have ever reached your server in {_names(silent)}, "
+            "so your app is most likely sending them to Flagsmith's cloud."
+        )
+    elif blocked:
+        r.status = RED
+        r.line = (
+            f"Fix experiment storage first, then this. Until then, A/B results sent to "
+            f"{_names(blocked)} are thrown away."
+        )
+        r.steps = []
+    else:
+        r.status = GREEN
+        r.line = "Your app is sending A/B results to your own server."
+        r.steps = []
+    return r
+
+
+def check_secrets(ctx: Context) -> CheckResult:
+    r = CheckResult(
+        "secrets",
+        "Default secret key and passwords",
+        "Secret key and passwords changed",
+        UNKNOWN,
+        "",
+        minutes=10,
+        steps=[
+            "Open docker-compose.yml, the file that starts Flagsmith.",
+            "Replace each “secret” value with a long random one, for example from: "
+            "python3 -c \"import secrets; print(secrets.token_urlsafe(50))\"",
+            "Change the database password inside the database first, then in the setup file everywhere it appears.",
+            "Restart Flagsmith. Everyone will need to sign in again. Then run Doctor again.",
+        ],
+    )
+    api = ctx.container("api")
+    if api is None:
+        r.line = _cant_see_server(ctx)
+        return r
+    found = []
+    if api.env.get("DJANGO_SECRET_KEY", "") in ("", "secret"):
+        found.append("the secret key “secret”")
+    if api.env.get("WAREHOUSE_CREDENTIALS_SECRET") == "secret":
+        found.append("the experiment-storage secret “secret”")
+    db_password = urlparse(api.env.get("DATABASE_URL", "")).password
+    pg = ctx.container("postgres")
+    if db_password == "password" or (pg and pg.env.get("POSTGRES_PASSWORD") == "password"):
+        found.append("the database password “password”")
+    if found:
+        r.status = AMBER
+        r.line = f"Your setup still uses {_names(found)} it came with. Anyone who reads the setup file can use them."
+    else:
+        r.status = GREEN
+        r.line = "None of the default secrets or passwords are in use."
+        r.steps = []
+    return r
+
+
+def check_network(ctx: Context) -> CheckResult:
+    r = CheckResult(
+        "network",
+        "Open to every network, not only this computer",
+        "Only this computer can reach Flagsmith",
+        UNKNOWN,
+        "",
+        fix="network",
+    )
+    if ctx.containers is None:
+        r.line = _cant_see_server(ctx)
+        return r
+    open_ports = sorted(
+        {port for c in ctx.containers for ip, port in c.published if ip in ("", "0.0.0.0", "::")}
+    )
+    if open_ports:
+        r.status = AMBER
+        ports = ", ".join(open_ports)
+        r.line = f"Anyone on your network could reach Flagsmith on port {ports}, including the admin page."
+    else:
+        r.status = GREEN
+        r.line = "Flagsmith only answers this computer."
+    return r
+
+
+def check_services(ctx: Context) -> CheckResult:
+    r = CheckResult(
+        "services", "A Flagsmith service didn't start", "Every Flagsmith service started", UNKNOWN, ""
+    )
+    try:
+        healthy = requests.get(f"{ctx.base_url}/health/", timeout=5).status_code == 200
+    except requests.RequestException:
+        healthy = False
+    if ctx.containers is None:
+        r.status = GREEN if healthy else RED
+        r.line = ("The web server answers. " if healthy else "The web server isn't answering. ") + _cant_see_server(ctx)
+        return r
+    problems = []
+    migrate = ctx.container("migrate")
+    if migrate and migrate.state == "exited" and migrate.exit_code != 0:
+        problems.append(
+            "the database setup step failed, so the web server is waiting for it and will never start"
+        )
+    api = ctx.container("api")
+    if api is None or api.state != "running":
+        state = api.state if api else "missing"
+        problems.append(f"the web server isn't running (it's {state})")
+    elif api.health == "unhealthy" or not healthy:
+        problems.append("the web server is running but not answering")
+    uses_processor = api is not None and api.env.get("TASK_RUN_METHOD") == "TASK_PROCESSOR"
+    processor = ctx.container("task-processor")
+    if uses_processor and (processor is None or processor.state != "running"):
+        problems.append("the helper service isn't running, so A/B results are never filed")
+    pg = ctx.container("postgres")
+    if pg is not None and pg.state != "running":
+        problems.append("the database isn't running")
+    if problems:
+        r.status = RED
+        r.line = _sentence(problems)
+    else:
+        parts = ["the web server", "the database"] + (["the helper service"] if uses_processor else [])
+        r.status = GREEN
+        r.line = f"{_sentence(parts, capital=True)} {'are' if len(parts) > 1 else 'is'} all running."
+    return r
+
+
+CHECKS: list[Callable[[Context], CheckResult]] = [
+    check_login_link,
+    check_storage,
+    check_ab_results,
+    check_secrets,
+    check_network,
+    check_services,
+]
+
+
+def run_checks(ctx: Context) -> list[CheckResult]:
+    results = []
+    for check in CHECKS:
+        try:
+            results.append(check(ctx))
+        except (DoctorAPIError, requests.RequestException) as e:
+            name = check.__name__.removeprefix("check_").replace("_", " ")
+            results.append(CheckResult(name, f"Couldn't check {name}", "", UNKNOWN, str(e)))
+    return results
+
+
+def verdict(results: list[CheckResult]) -> tuple[str, str]:
+    """The headline and the line under it, as on the report card."""
+    red = sum(r.status == RED for r in results)
+    amber = sum(r.status == AMBER for r in results)
+    if red:
+        extra = f", and {amber} {'is' if amber == 1 else 'are'} worth a look" if amber else ""
+        return "Not yet.", f"{red} {'thing needs' if red == 1 else 'things need'} fixing first{extra}."
+    if amber:
+        return "Almost.", f"Nothing is broken. {amber} {'thing is' if amber == 1 else 'things are'} worth tidying up before real people use it."
+    return "Ready.", "Everything checks out. You're good to go live."
+
+
+# --- helpers -------------------------------------------------------------------
+
+
+def _host(url: str) -> str:
+    return urlparse(url if "//" in url else f"//{url}").netloc
+
+
+def _names(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _sentence(parts: list[str], capital: bool = False) -> str:
+    text = _names(parts)
+    text = text[0].upper() + text[1:]
+    return text if capital else text + "."
+
+
+def _cant_see_server(ctx: Context) -> str:
+    return f"Doctor couldn't look inside your server. {ctx.docker_problem}".strip()

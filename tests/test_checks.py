@@ -1,0 +1,127 @@
+"""Each check against fake server states, so failure paths are tested
+without breaking a real Flagsmith."""
+
+from __future__ import annotations
+
+import pytest
+
+from flagsmith_doctor import checks
+from flagsmith_doctor.api import Environment
+from flagsmith_doctor.checks import AMBER, GREEN, RED, UNKNOWN, Context, verdict
+from flagsmith_doctor.docker_info import Container
+
+URL = "http://localhost:8000"
+DEV = Environment(1, "Development", "dev-key", 1)
+PROD = Environment(2, "Production", "prod-key", 1)
+STORAGE_WITH_EVENTS = [{"id": 1, "total_events_received": 5}]
+STORAGE_EMPTY = [{"id": 2, "total_events_received": 0}]
+
+SAFE_ENV = {
+    "FLAGSMITH_FRONTEND_URL": "http://localhost:8000",
+    "FLAGSMITH_DOMAIN": "localhost:8000",
+    "DJANGO_SECRET_KEY": "a-long-random-value",
+    "WAREHOUSE_CREDENTIALS_SECRET": "another-long-value",
+    "DATABASE_URL": "postgresql://postgres:s3cret@postgres:5432/flagsmith",
+    "TASK_RUN_METHOD": "TASK_PROCESSOR",
+}
+
+
+def box(role, state="running", env=None, published=None, exit_code=0, health="healthy"):
+    return Container(role, role, state, health, exit_code, env or {}, published or [])
+
+
+def healthy_containers(**api_env):
+    return [
+        box("api", env={**SAFE_ENV, **api_env}, published=[("127.0.0.1", "8000")]),
+        box("task-processor", env=SAFE_ENV),
+        box("migrate", state="exited", health=None),
+        box("postgres", env={"POSTGRES_PASSWORD": "s3cret"}),
+    ]
+
+
+def ctx(containers=None, storage=None, envs=(DEV,)) -> Context:
+    c = Context(URL, admin=None, environments=list(envs), containers=containers)
+    c._storage = storage if storage is not None else {e.api_key: STORAGE_WITH_EVENTS for e in envs}
+    return c
+
+
+@pytest.fixture(autouse=True)
+def server_answers(monkeypatch):
+    class Ok:
+        status_code = 200
+
+    monkeypatch.setattr(checks.requests, "get", lambda *a, **k: Ok())
+
+
+def test_all_healthy_is_ready():
+    results = checks.run_checks(ctx(healthy_containers()))
+    assert [r.status for r in results] == [GREEN] * 6
+    assert verdict(results)[0] == "Ready."
+
+
+def test_missing_frontend_url_is_red():
+    containers = healthy_containers()
+    del containers[0].env["FLAGSMITH_FRONTEND_URL"]
+    r = checks.check_login_link(ctx(containers))
+    assert r.status == RED and "localhost:8080" in r.line and r.fix == "login"
+
+
+def test_frontend_url_for_another_host_is_amber():
+    r = checks.check_login_link(ctx(healthy_containers(FLAGSMITH_FRONTEND_URL="https://flags.example.com")))
+    assert r.status == AMBER
+
+
+def test_storage_off_in_one_environment():
+    c = ctx(healthy_containers(), {"dev-key": STORAGE_WITH_EVENTS, "prod-key": []}, envs=(DEV, PROD))
+    storage, ab = checks.check_storage(c), checks.check_ab_results(c)
+    assert storage.status == RED and "Production" in storage.line
+    assert ab.status == RED and ab.line.startswith("Fix experiment storage first")
+
+
+def test_storage_on_but_no_results_points_to_the_cloud():
+    r = checks.check_ab_results(ctx(healthy_containers(), {"dev-key": STORAGE_EMPTY}))
+    assert r.status == RED and "cloud" in r.line and r.steps
+
+
+def test_default_secrets_are_named():
+    containers = healthy_containers(DJANGO_SECRET_KEY="secret", DATABASE_URL="postgresql://postgres:password@db/x")
+    r = checks.check_secrets(ctx(containers))
+    assert r.status == AMBER
+    assert "secret key" in r.line and "database password" in r.line and "experiment-storage" not in r.line
+
+
+def test_ports_open_to_every_network():
+    containers = healthy_containers()
+    containers[0].published = [("0.0.0.0", "8000")]
+    r = checks.check_network(ctx(containers))
+    assert r.status == AMBER and "8000" in r.line and r.fix == "network"
+
+
+def test_failed_database_setup_explains_the_stuck_server():
+    containers = healthy_containers()
+    containers[0].state = "created"
+    containers[2].exit_code = 1
+    r = checks.check_services(ctx(containers))
+    assert r.status == RED
+    assert "database setup step failed" in r.line and "isn't running (it's created)" in r.line
+
+
+def test_stopped_helper_service():
+    containers = healthy_containers()
+    containers[1].state = "exited"
+    r = checks.check_services(ctx(containers))
+    assert r.status == RED and "helper service" in r.line
+
+
+def test_without_docker_checks_say_so():
+    c = ctx(containers=None)
+    c.docker_problem = "Docker isn't installed on this computer."
+    assert checks.check_login_link(c).status == UNKNOWN
+    assert "couldn't look inside" in checks.check_network(c).line
+
+
+def test_verdict_wording():
+    r = checks.CheckResult("x", "t", "ok", RED, "")
+    a = checks.CheckResult("y", "t", "ok", AMBER, "")
+    assert verdict([r, a]) == ("Not yet.", "1 thing needs fixing first, and 1 is worth a look.")
+    assert verdict([a])[0] == "Almost."
