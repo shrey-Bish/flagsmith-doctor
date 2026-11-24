@@ -159,6 +159,10 @@ class FlagsmithAdmin:
 
     # --- experiment storage ------------------------------------------------
 
+    def running_experiments(self, env_key: str) -> int:
+        data = self.request("GET", f"environments/{env_key}/experiments/")
+        return int((data or {}).get("status_counts", {}).get("running", 0))
+
     def warehouse_connections(self, env_key: str) -> list[dict]:
         return _results(self.request("GET", f"environments/{env_key}/warehouse-connections/"))
 

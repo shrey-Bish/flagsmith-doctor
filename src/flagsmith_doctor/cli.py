@@ -1,4 +1,4 @@
-"""Command line: ``flagsmith-doctor check`` and ``flagsmith-doctor selftest``."""
+"""Command line: ``flagsmith-doctor check``, ``report`` and ``selftest``."""
 
 from __future__ import annotations
 
@@ -34,6 +34,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     ck = sub.add_parser("check", help="Run every check and print the report card.")
     ck.add_argument("--json", action="store_true", help="Print the results as JSON.")
+    ck.add_argument("--evidence", "-v", action="store_true", help="Also show how Doctor knows each result.")
+    rp = sub.add_parser("report", help="Open the report card page in your browser.")
+    rp.add_argument("--port", type=int, default=8765, help="Port on this computer (default 8765)")
+    rp.add_argument("--no-open", action="store_true", help="Don't open the browser.")
     st = sub.add_parser("selftest", help="Run a live round trip: flip a test switch and send a test A/B result.")
     st.add_argument(
         "--environment",
@@ -58,6 +62,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.command == "check":
             return _check(admin, args, paint)
+        if args.command == "report":
+            from .web import serve
+
+            serve(admin, port=args.port, open_browser=not args.no_open)
+            return 0
         env = admin.find_environment(args.environment)
     except DoctorAPIError as e:
         print(paint(COLORS[RED], f"✗ {e}"))
@@ -85,6 +94,9 @@ def _check(admin: FlagsmithAdmin, args, paint) -> int:
                 print(paint(DIM, "  Doctor can fix this for you once you approve (coming soon)."))
             for i, s in enumerate(r.steps, 1):
                 print(paint(DIM, f"  {i}. {s}"))
+        if args.evidence:
+            for e in r.evidence:
+                print(paint(DIM, f"  · {e}"))
         print()
     print(paint(DIM, "Run `flagsmith-doctor selftest` to test a real switch flip and A/B result end to end."))
     return 1 if any(r.status == RED for r in results) else 0

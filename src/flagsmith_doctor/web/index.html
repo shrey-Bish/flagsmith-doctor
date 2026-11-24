@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flagsmith Doctor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Hanken+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #F5F2EA; --ink: #1C1F1A; --ink-2: #4A4D45; --ink-3: #5A5D55; --muted: #6B6A62;
+    --card: #FFFDF8; --line: #E6E0D3; --line-2: #CFC8B8; --soft: #F6F2E9; --pill: #ECE7DC;
+    --serif: 'Instrument Serif', Georgia, serif; --mono: 'IBM Plex Mono', ui-monospace, monospace;
+    --red: oklch(0.62 0.17 27);   --red-halo: oklch(0.94 0.04 27);   --red-ink: oklch(0.45 0.14 27);
+    --amber: oklch(0.76 0.15 75); --amber-halo: oklch(0.95 0.05 82); --amber-ink: oklch(0.47 0.1 65);
+    --green: oklch(0.64 0.14 152);--green-halo: oklch(0.94 0.045 152);--green-ink: oklch(0.42 0.1 152);
+    --grey: #C9C3B6; --grey-halo: #EEEAE1; --grey-ink: #6B6A62;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: 'Hanken Grotesk', system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  button { font-family: inherit; cursor: pointer; }
+  button:disabled { cursor: default; opacity: .45; }
+  .wrap { min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 0 24px 80px; }
+  header, main { width: 100%; max-width: 1080px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; padding: 28px 0 20px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo { width: 38px; height: 38px; border-radius: 12px; background: var(--ink); display: grid; place-items: center; }
+  .logo span { width: 12px; height: 12px; border-radius: 50%; background: oklch(0.74 0.15 152); }
+  .brand b { display: block; font-size: 18px; letter-spacing: -0.01em; }
+  .brand small { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  nav { display: flex; gap: 4px; padding: 4px; background: var(--pill); border-radius: 999px; }
+  nav button { border: none; border-radius: 999px; padding: 9px 16px; font-size: 14px; font-weight: 600; background: transparent; color: var(--ink-3); }
+  nav button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(40,35,20,.12); }
+  .eyebrow { font-family: var(--mono); font-size: 13px; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; }
+  .btn { border: none; border-radius: 999px; padding: 14px 22px; font-size: 16px; font-weight: 600; background: var(--ink); color: #FFFDF8; white-space: nowrap; }
+  .btn:hover:not(:disabled) { background: #363B32; }
+  .btn.ghost { border: 1px solid var(--line-2); background: transparent; color: var(--ink); }
+  .btn.ghost:hover:not(:disabled) { background: var(--pill); }
+  .btn.small { padding: 10px 18px; font-size: 15px; }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 oklch(0.64 0.14 152 / .5); } 100% { box-shadow: 0 0 0 12px oklch(0.64 0.14 152 / 0); } }
+  section { animation: rise .4s ease both; }
+  [hidden] { display: none !important; }
+
+  /* report card */
+  .hero { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 32px; align-items: end; padding: 36px 0 8px; border-bottom: 1px solid #E1DBCE; }
+  .hero > div { display: flex; flex-direction: column; padding-bottom: 32px; }
+  .question { font-size: 24px; font-weight: 500; color: var(--ink-2); margin-top: 20px; }
+  .verdict { display: flex; align-items: center; gap: 22px; margin-top: 18px; }
+  .verdict-dot { width: 34px; height: 34px; border-radius: 50%; flex: none; transition: all .5s; }
+  .verdict-word { font-family: var(--serif); font-size: 128px; line-height: 1; letter-spacing: -0.02em; }
+  .verdict-sub { font-size: 19px; line-height: 1.5; color: var(--ink-2); margin: 14px 0 0; max-width: 460px; }
+  .side { gap: 22px; align-items: flex-start; }
+  .dots { display: flex; gap: 10px; flex-wrap: wrap; }
+  .dots span { width: 30px; height: 30px; border-radius: 50%; transition: background .4s; }
+  .tally { font-size: 16px; color: var(--ink-2); }
+  .row-buttons { display: flex; gap: 10px; flex-wrap: wrap; }
+  .checks { display: flex; flex-direction: column; gap: 12px; margin-top: 36px; }
+  .check { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 22px 24px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 20px; row-gap: 16px; align-items: center; }
+  .check-dot { width: 16px; height: 16px; border-radius: 50%; margin: 0 6px; transition: all .4s; }
+  .check-title { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .check-title b { font-size: 19px; letter-spacing: -0.01em; font-weight: 600; }
+  .badge { font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 999px; }
+  .check-line { font-size: 16px; color: var(--ink-3); line-height: 1.45; margin-top: 5px; }
+  .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+  .nothing { font-size: 15px; color: var(--muted); padding: 10px 4px; }
+  .link { border: none; background: none; padding: 0; color: var(--muted); font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+  .panel { grid-column: 2 / 4; display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; background: var(--soft); border-radius: 14px; animation: rise .3s ease both; }
+  .panel .eyebrow { font-size: 12px; letter-spacing: 0.06em; }
+  .step-row { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; align-items: baseline; }
+  .step-row span:first-child { width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--line-2); display: grid; place-items: center; font-size: 13px; font-weight: 600; }
+  .step-row span:last-child { font-size: 16px; line-height: 1.5; }
+  .evidence { font-family: var(--mono); font-size: 13px; color: var(--ink-3); line-height: 1.6; }
+  .loading { padding: 120px 0; text-align: center; color: var(--muted); font-size: 18px; }
+  .error { margin-top: 36px; padding: 22px 24px; border-radius: 20px; background: var(--red-halo); color: var(--red-ink); font-size: 17px; }
+
+  /* self-test */
+  .test-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; flex-wrap: wrap; padding-top: 36px; }
+  .test-head > div { display: flex; flex-direction: column; gap: 10px; max-width: 620px; }
+  .test-title { font-family: var(--serif); font-size: 72px; line-height: 1; letter-spacing: -0.02em; }
+  .test-intro { font-size: 18px; line-height: 1.5; color: var(--ink-2); margin: 6px 0 0; }
+  .test-controls { display: flex; gap: 10px; align-items: center; }
+  select { font: inherit; font-size: 16px; padding: 13px 16px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--card); color: var(--ink); }
+  .stage { margin-top: 40px; background: var(--card); border: 1px solid var(--line); border-radius: 28px; padding: 44px 24px 36px; }
+  .nodes { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  .wire { position: absolute; left: 16.66%; right: 16.66%; top: 64px; border-top: 2px dashed #D9D2C3; }
+  .packet { position: absolute; top: 64px; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; opacity: 0; transition: left .9s cubic-bezier(.6,0,.3,1), opacity .3s, background .3s; z-index: 2; }
+  .node { display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; position: relative; z-index: 1; }
+  .circle { width: 128px; height: 128px; border-radius: 50%; display: grid; place-items: center; background: #F6F2E9; border: 2px solid #E1DBCE; transition: all .4s; }
+  .circle.lit { background: var(--green-halo); border-color: var(--green); }
+  .circle.bad { background: var(--red-halo); border-color: var(--red); }
+  .switch { width: 56px; height: 30px; border-radius: 999px; position: relative; background: #D6D0C3; opacity: .3; transition: all .35s; }
+  .switch i { position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #FFFDF8; box-shadow: 0 1px 3px rgba(0,0,0,.2); transition: left .35s cubic-bezier(.5,0,.3,1.4); }
+  .switch.made { opacity: 1; }
+  .switch.on { background: var(--green); }
+  .switch.on i { left: 29px; }
+  .big { font-family: var(--serif); font-size: 40px; line-height: 1; }
+  .node b { font-size: 20px; }
+  .role { font-size: 15px; color: var(--ink-3); max-width: 220px; line-height: 1.4; }
+  .note { font-size: 14px; font-weight: 600; padding: 5px 12px; border-radius: 999px; background: #F1EDE4; color: var(--muted); transition: all .3s; }
+  .note.lit { background: var(--green-halo); color: var(--green-ink); }
+  .note.bad { background: var(--red-halo); color: var(--red-ink); }
+  .steps { margin-top: 40px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 10px 32px; }
+  .step { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 14px; align-items: start; padding: 14px 0; border-bottom: 1px solid var(--line); transition: opacity .3s; }
+  .step.waiting { opacity: .45; }
+  .marker { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: #FFFDF8; border: 2px solid #CFC8B8; margin-top: 2px; }
+  .marker.active { border-color: var(--green); animation: pulse 1s ease-out infinite; }
+  .marker.done { background: var(--green); border: none; }
+  .marker.failed { background: var(--red); border: none; }
+  .step b { font-size: 17px; display: block; }
+  .step small { font-size: 15px; color: var(--ink-3); line-height: 1.4; display: block; margin-top: 3px; }
+  .step time { font-family: var(--mono); font-size: 13px; color: var(--muted); padding-top: 3px; }
+  .outcome { margin-top: 40px; display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap; padding: 24px 28px; border-radius: 20px; animation: rise .4s ease both; }
+  .outcome span { font-size: 18px; line-height: 1.5; max-width: 680px; }
+  .outcome.good { background: var(--green-halo); color: oklch(0.3 0.07 152); }
+  .outcome.bad { background: var(--red-halo); color: var(--red-ink); }
+  @media (max-width: 640px) { .verdict-word { font-size: 84px; } .test-title { font-size: 52px; } .panel { grid-column: 1 / 4; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <span class="logo"><span></span></span>
+      <div><b>Flagsmith Doctor</b><small id="checked">checking…</small></div>
+    </div>
+    <nav>
+      <button id="tab-report" class="on" onclick="show('report')">Report card</button>
+      <button id="tab-test" onclick="show('test')">Live self-test</button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="report">
+      <div id="report-body" class="loading">Running the checks…</div>
+    </section>
+
+    <section id="test" hidden>
+      <div class="test-head">
+        <div>
+          <span class="eyebrow">Live self-test</span>
+          <span class="test-title" id="test-title">Ready when you are.</span>
+          <p class="test-intro">We make a throwaway switch, flip it, and send one pretend A/B result to your server. Nothing your users see is touched.</p>
+        </div>
+        <div class="test-controls">
+          <select id="env" aria-label="Environment"></select>
+          <button class="btn" id="run" onclick="runTest()">Run the test</button>
+        </div>
+      </div>
+      <div class="stage">
+        <div class="nodes">
+          <div class="wire"></div>
+          <div class="packet" id="packet"></div>
+          <div class="node">
+            <div class="circle" id="c-flagsmith"><span class="switch" id="switch"><i></i></span></div>
+            <b>Flagsmith</b><span class="role">Makes and flips the test switch</span>
+            <span class="note" id="n-flagsmith">Waiting</span>
+          </div>
+          <div class="node">
+            <div class="circle" id="c-app"><span class="big" id="v-app">Off</span></div>
+            <b>Test app</b><span class="role">Stands in for your app and listens for the change</span>
+            <span class="note" id="n-app">Waiting</span>
+          </div>
+          <div class="node">
+            <div class="circle" id="c-server"><span class="big" id="v-server">0</span></div>
+            <b>Your server</b><span class="role">Should receive the test A/B result</span>
+            <span class="note" id="n-server">Waiting</span>
+          </div>
+        </div>
+      </div>
+      <div class="steps" id="steps"></div>
+      <div id="outcome"></div>
+    </section>
+  </main>
+</div>
+
+<script>
+const COLORS = {
+  red:     { dot: 'var(--red)',   halo: 'var(--red-halo)',   ink: 'var(--red-ink)',   word: 'Needs fixing' },
+  amber:   { dot: 'var(--amber)', halo: 'var(--amber-halo)', ink: 'var(--amber-ink)', word: 'Worth a look' },
+  green:   { dot: 'var(--green)', halo: 'var(--green-halo)', ink: 'var(--green-ink)', word: 'Healthy' },
+  unknown: { dot: 'var(--grey)',  halo: 'var(--grey-halo)',  ink: 'var(--grey-ink)',  word: "Couldn't check" },
+};
+const STEP_TITLES = ['Make a test switch', 'Flip it on', 'The test app hears about it',
+                     'Send a test A/B result', 'It arrives on your server', 'Tidy up'];
+let report = null, open = {}, checkedAt = null;
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $ = id => document.getElementById(id);
+
+function show(screen) {
+  $('report').hidden = screen !== 'report';
+  $('test').hidden = screen !== 'test';
+  $('tab-report').classList.toggle('on', screen === 'report');
+  $('tab-test').classList.toggle('on', screen === 'test');
+  window.scrollTo(0, 0);
+}
+
+// ---- report card ----------------------------------------------------------
+async function loadReport() {
+  $('report-body').className = 'loading';
+  $('report-body').textContent = 'Running the checks…';
+  try {
+    report = await (await fetch('/api/report')).json();
+  } catch (e) {
+    report = { error: "Doctor's own server stopped. Run flagsmith-doctor report again." };
+  }
+  checkedAt = new Date();
+  renderReport();
+  fillEnvironments();
+}
+
+function renderReport() {
+  const body = $('report-body');
+  body.className = '';
+  if (report.error) { body.innerHTML = `<div class="error">${esc(report.error)}</div>`; return; }
+  const host = new URL(report.server).host;
+  $('checked').textContent = `checked ${host} · ${checkedAt.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}`;
+  const worst = ['red', 'amber', 'unknown'].find(s => report.checks.some(c => c.status === s)) || 'green';
+  const v = COLORS[worst === 'unknown' ? 'amber' : worst];
+  const counts = ['red', 'amber', 'green', 'unknown'].map(s => report.checks.filter(c => c.status === s).length);
+  const tally = [counts[0] && `${counts[0]} to fix`, counts[1] && `${counts[1]} to look at`,
+                 counts[2] && `${counts[2]} healthy`, counts[3] && `${counts[3]} couldn't check`].filter(Boolean).join(' · ');
+  const stamp = checkedAt.toLocaleString([], {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'});
+
+  body.innerHTML = `
+    <div class="hero">
+      <div>
+        <span class="eyebrow">Checkup · ${esc(stamp)}</span>
+        <span class="question">Ready to go live?</span>
+        <div class="verdict">
+          <span class="verdict-dot" style="background:${v.dot};box-shadow:0 0 0 10px ${v.halo}"></span>
+          <span class="verdict-word">${esc(report.verdict)}</span>
+        </div>
+        <p class="verdict-sub">${esc(report.summary)}</p>
+      </div>
+      <div class="side">
+        <div class="dots">${report.checks.map(c => `<span title="${esc(c.shown_title)}" style="background:${COLORS[c.status].dot}"></span>`).join('')}</div>
+        <span class="tally">${esc(tally)}</span>
+        <div class="row-buttons">
+          <button class="btn" onclick="show('test')">Run live self-test</button>
+          <button class="btn ghost" onclick="loadReport()">Check again</button>
+        </div>
+      </div>
+    </div>
+    <div class="checks">${report.checks.map(renderCheck).join('')}</div>`;
+}
+
+function renderCheck(c) {
+  const col = COLORS[c.status];
+  const bad = c.status === 'red' || c.status === 'amber';
+  const panel = open[c.id];
+  let actions = '';
+  if (bad && c.fix) actions += `<button class="btn small" disabled title="Approve-to-fix is being built next">Fix this</button>`;
+  if (bad && c.steps.length) actions += `<button class="btn ghost small" onclick="toggle('${c.id}','steps')">${panel === 'steps' ? 'Hide steps' : 'Show me how'}</button>`;
+  if (c.status === 'green') actions += `<span class="nothing">Nothing to do</span>`;
+  actions += `<button class="link" onclick="toggle('${c.id}','evidence')">${panel === 'evidence' ? 'Hide' : 'How Doctor knows'}</button>`;
+
+  let extra = '';
+  if (panel === 'steps') {
+    extra = `<div class="panel"><span class="eyebrow">How to sort it${c.minutes ? ` · about ${c.minutes} minutes` : ''}</span>
+      ${c.steps.map((s, i) => `<div class="step-row"><span>${i + 1}</span><span>${esc(s)}</span></div>`).join('')}</div>`;
+  } else if (panel === 'evidence') {
+    extra = `<div class="panel"><span class="eyebrow">How Doctor knows</span>
+      ${c.evidence.map(e => `<div class="evidence">${esc(e)}</div>`).join('') || '<div class="evidence">No details.</div>'}</div>`;
+  }
+  return `<div class="check">
+    <span class="check-dot" style="background:${col.dot};box-shadow:0 0 0 7px ${col.halo}"></span>
+    <div>
+      <div class="check-title"><b>${esc(c.shown_title)}</b><span class="badge" style="color:${col.ink};background:${col.halo}">${col.word}</span></div>
+      <div class="check-line">${esc(c.line)}</div>
+    </div>
+    <div class="actions">${actions}</div>
+    ${extra}
+  </div>`;
+}
+
+function toggle(id, what) {
+  open[id] = open[id] === what ? null : what;
+  renderReport();
+}
+
+// ---- live self-test -------------------------------------------------------
+function fillEnvironments() {
+  if (!report || !report.environments) return;
+  const sel = $('env');
+  const was = sel.value;
+  sel.innerHTML = report.environments.map(n => `<option>${esc(n)}</option>`).join('');
+  if (report.environments.includes(was)) sel.value = was;
+}
+
+function resetStage() {
+  $('switch').className = 'switch';
+  $('v-app').textContent = 'Off';
+  $('v-server').textContent = '0';
+  for (const n of ['flagsmith', 'app', 'server']) {
+    $('c-' + n).className = 'circle';
+    note(n, 'Waiting');
+  }
+  packet(null);
+  $('outcome').innerHTML = '';
+  $('steps').innerHTML = STEP_TITLES.map((t, i) => `
+    <div class="step waiting" id="s${i}">
+      <span class="marker" id="m${i}"></span>
+      <div><b>${esc(t)}</b><small id="d${i}">&nbsp;</small></div>
+      <time id="t${i}"></time>
+    </div>`).join('');
+}
+
+function note(node, text, state) {
+  const el = $('n-' + node);
+  el.textContent = text;
+  el.className = 'note' + (state ? ' ' + state : '');
+}
+
+function packet(where, color) {
+  const p = $('packet');
+  if (!where) { p.style.opacity = 0; return; }
+  p.style.left = { flagsmith: '16.66%', app: '50%', server: '83.33%' }[where];
+  p.style.background = color || 'var(--green)';
+  p.style.boxShadow = `0 0 0 8px ${color === 'var(--blue)' ? 'oklch(0.94 0.04 250)' : 'var(--green-halo)'}`;
+  p.style.opacity = 1;
+}
+
+function activate(i) {
+  if (i >= STEP_TITLES.length) return;
+  $('s' + i).classList.remove('waiting');
+  $('m' + i).className = 'marker active';
+}
+
+function runTest() {
+  resetStage();
+  $('run').disabled = true;
+  $('env').disabled = true;
+  $('test-title').textContent = 'Making a test switch…';
+  activate(0);
+  const source = new EventSource('/api/selftest?environment=' + encodeURIComponent($('env').value));
+  let index = 0;
+
+  source.addEventListener('step', e => {
+    const s = JSON.parse(e.data);
+    let i = STEP_TITLES.indexOf(s.title);
+    if (i < 0) i = index;  // "Self-test stopped": mark the step we were on
+    $('s' + i).classList.remove('waiting');
+    $('m' + i).className = 'marker ' + (s.ok ? 'done' : 'failed');
+    $('m' + i).textContent = s.ok ? '✓' : '✕';
+    $('d' + i).textContent = s.detail;
+    $('t' + i).textContent = '+' + s.seconds.toFixed(1) + 's';
+    stage(i, s.ok);
+    index = i + 1;
+    if (s.ok && i < 5) {
+      activate(index);
+      if (index < 5) $('test-title').textContent = STEP_TITLES[index] + '…';
+    }
+  });
+  source.addEventListener('done', e => {
+    const d = JSON.parse(e.data);
+    source.close();
+    $('run').disabled = false;
+    $('env').disabled = false;
+    $('run').textContent = 'Run it again';
+    $('test-title').textContent = d.ok ? 'Round trip works.' : 'Not yet.';
+    for (let i = 0; i < STEP_TITLES.length; i++) if ($('m' + i).classList.contains('active')) { $('m' + i).className = 'marker'; $('s' + i).classList.add('waiting'); }
+    $('outcome').innerHTML = `<div class="outcome ${d.ok ? 'good' : 'bad'}"><span>${esc(d.summary)}</span>
+      <button class="btn" onclick="show('report'); loadReport()">Back to report card</button></div>`;
+  });
+  source.addEventListener('error', e => {
+    let message = 'Lost touch with the self-test.';
+    try { message = JSON.parse(e.data).message; } catch (_) {}
+    source.close();
+    $('run').disabled = false;
+    $('env').disabled = false;
+    $('test-title').textContent = 'Not yet.';
+    $('outcome').innerHTML = `<div class="outcome bad"><span>${esc(message)}</span></div>`;
+  });
+}
+
+function stage(i, ok) {
+  if (i === 0) { $('switch').classList.add('made'); note('flagsmith', ok ? 'Test switch made' : 'Couldn’t make it', ok ? 'lit' : 'bad'); note('app', 'Listening…'); }
+  if (i === 1) { $('switch').classList.toggle('on', ok); $('c-flagsmith').className = 'circle ' + (ok ? 'lit' : 'bad'); note('flagsmith', ok ? 'Switch is on' : 'Couldn’t flip it', ok ? 'lit' : 'bad'); if (ok) packet('flagsmith'); }
+  if (i === 2) {
+    $('c-app').className = 'circle ' + (ok ? 'lit' : 'bad');
+    if (ok) { $('v-app').textContent = 'On'; packet('app'); note('app', 'Noticed it', 'lit'); }
+    else note('app', 'Never noticed', 'bad');
+  }
+  if (i === 3) { note('app', 'Sent a test result', 'lit'); note('server', 'Expecting it…'); packet('server', 'oklch(0.62 0.14 250)'); }
+  if (i === 4) {
+    $('c-server').className = 'circle ' + (ok ? 'lit' : 'bad');
+    $('v-server').textContent = ok ? '1 result' : '0';
+    note('server', ok ? 'Arrived' : 'Thrown away', ok ? 'lit' : 'bad');
+    packet(null);
+  }
+  if (i === 5) { $('switch').className = 'switch'; note('flagsmith', 'Test switch removed', 'lit'); packet(null); }
+}
+
+resetStage();
+loadReport().then(() => {
+  // Deep link: #selftest opens the self-test, #selftest=Production also starts it there.
+  const m = location.hash.match(/^#selftest(?:=(.+))?$/);
+  if (!m) return;
+  show('test');
+  if (m[1]) { $('env').value = decodeURIComponent(m[1]); runTest(); }
+});
+</script>
+</body>
+</html>

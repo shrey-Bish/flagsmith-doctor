@@ -34,6 +34,7 @@ class CheckResult:
     steps: list[str] = field(default_factory=list)
     minutes: int | None = None
     fix: str | None = None
+    evidence: list[str] = field(default_factory=list)  # "How Doctor knows"
 
     @property
     def shown_title(self) -> str:
@@ -48,6 +49,7 @@ class Context:
     containers: list[Container] | None  # None = Docker couldn't be read
     docker_problem: str = ""
     _storage: dict[str, list[dict]] = field(default_factory=dict)
+    _running: dict[str, int] = field(default_factory=dict)
 
     def container(self, role: str) -> Container | None:
         for c in self.containers or []:
@@ -62,6 +64,11 @@ class Context:
         if env.api_key not in self._storage:
             self._storage[env.api_key] = self.admin.warehouse_connections(env.api_key)
         return self._storage[env.api_key]
+
+    def running(self, env: Environment) -> int:
+        if env.api_key not in self._running:
+            self._running[env.api_key] = self.admin.running_experiments(env.api_key)
+        return self._running[env.api_key]
 
 
 def build_context(admin: FlagsmithAdmin) -> Context:
@@ -86,6 +93,10 @@ def check_login_link(ctx: Context) -> CheckResult:
     frontend = api.env.get("FLAGSMITH_FRONTEND_URL", "").strip()
     domain = api.env.get("FLAGSMITH_DOMAIN", "").strip()
     here = _host(ctx.base_url)
+    r.evidence = [
+        f"Container {api.name}: FLAGSMITH_FRONTEND_URL = {frontend or '(not set; Flagsmith falls back to http://localhost:8080)'}",
+        f"Container {api.name}: FLAGSMITH_DOMAIN = {domain or '(not set)'}",
+    ]
     if not frontend:
         r.status = RED
         r.line = (
@@ -108,12 +119,23 @@ def check_storage(ctx: Context) -> CheckResult:
     r = CheckResult(
         "storage", "Experiment storage switched off", "Experiment storage switched on", UNKNOWN, "", fix="storage"
     )
-    off = [e.name for e in ctx.environments if not ctx.storage(e)]
-    if off:
+    off = [e for e in ctx.environments if not ctx.storage(e)]
+    r.evidence = [
+        f"{e.name}: {len(ctx.storage(e))} storage connection(s), {ctx.running(e)} running experiment(s)"
+        for e in ctx.environments
+    ]
+    losing = [e.name for e in off if ctx.running(e)]
+    if losing:
         r.status = RED
         r.line = (
-            f"Off in {_names(off)}. Your server has nowhere to keep A/B results there, "
-            "so they go missing without any warning."
+            f"Off in {_names(losing)}, where an experiment is running. Your server has nowhere "
+            "to keep its A/B results, so they go missing without any warning."
+        )
+    elif off:
+        r.status = AMBER
+        r.line = (
+            f"Off in {_names([e.name for e in off])}. Switch it on before you start an A/B test "
+            "there, or its results will go missing without any warning."
         )
     else:
         r.status = GREEN
@@ -136,17 +158,27 @@ def check_ab_results(ctx: Context) -> CheckResult:
             "Restart your app, then run Doctor again.",
         ],
     )
-    blocked = [e.name for e in ctx.environments if not ctx.storage(e)]
+    live = [e for e in ctx.environments if ctx.running(e)]
+    blocked = [e.name for e in live if not ctx.storage(e)]
     silent = [
-        e.name
-        for e in ctx.environments
-        if ctx.storage(e) and not any(c.get("total_events_received") for c in ctx.storage(e))
+        e.name for e in live if ctx.storage(e) and not any(c.get("total_events_received") for c in ctx.storage(e))
     ]
-    if silent:
+    r.evidence = [
+        f"{e.name}: {ctx.running(e)} running experiment(s), "
+        f"{sum(c.get('total_events_received') or 0 for c in ctx.storage(e))} A/B results received"
+        + ("" if ctx.storage(e) else " (no storage)")
+        for e in ctx.environments
+    ]
+    if not live:
+        r.status = GREEN
+        r.ok_title = "No A/B tests running yet"
+        r.line = "Nothing to lose yet. Run Doctor again once an experiment starts."
+        r.steps = []
+    elif silent:
         r.status = RED
         r.line = (
-            f"No A/B results have ever reached your server in {_names(silent)}, "
-            "so your app is most likely sending them to Flagsmith's cloud."
+            f"An experiment is running in {_names(silent)}, but no A/B results have ever reached "
+            "your server there, so your app is most likely sending them to Flagsmith's cloud."
         )
     elif blocked:
         r.status = RED
@@ -183,12 +215,13 @@ def check_secrets(ctx: Context) -> CheckResult:
         r.line = _cant_see_server(ctx)
         return r
     found = []
+    pg = ctx.container("postgres")
+    r.evidence = [f"Read from the running container {api.name}" + (f" and {pg.name}" if pg else "")]
     if api.env.get("DJANGO_SECRET_KEY", "") in ("", "secret"):
         found.append("the secret key “secret”")
     if api.env.get("WAREHOUSE_CREDENTIALS_SECRET") == "secret":
         found.append("the experiment-storage secret “secret”")
     db_password = urlparse(api.env.get("DATABASE_URL", "")).password
-    pg = ctx.container("postgres")
     if db_password == "password" or (pg and pg.env.get("POSTGRES_PASSWORD") == "password"):
         found.append("the database password “password”")
     if found:
@@ -216,6 +249,11 @@ def check_network(ctx: Context) -> CheckResult:
     open_ports = sorted(
         {port for c in ctx.containers for ip, port in c.published if ip in ("", "0.0.0.0", "::")}
     )
+    r.evidence = [
+        f"{c.name} publishes " + ", ".join(f"{ip or '0.0.0.0'}:{port}" for ip, port in c.published)
+        for c in ctx.containers
+        if c.published
+    ]
     if open_ports:
         r.status = AMBER
         ports = ", ".join(open_ports)
@@ -239,6 +277,10 @@ def check_services(ctx: Context) -> CheckResult:
         r.line = ("The web server answers. " if healthy else "The web server isn't answering. ") + _cant_see_server(ctx)
         return r
     problems = []
+    r.evidence = [f"GET {ctx.base_url}/health/ → {'200' if healthy else 'no answer'}"] + [
+        f"{c.name} ({c.role}): {c.state}" + (f", {c.health}" if c.health else "") + (f", exit code {c.exit_code}" if c.state == "exited" else "")
+        for c in ctx.containers
+    ]
     migrate = ctx.container("migrate")
     if migrate and migrate.state == "exited" and migrate.exit_code != 0:
         problems.append(

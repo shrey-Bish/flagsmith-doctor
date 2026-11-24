@@ -4,13 +4,22 @@ Check a self-hosted [Flagsmith](https://github.com/Flagsmith/flagsmith), explain
 
 Built by **Toggle Tribe** for the WeMakeDevs "Toggle Wars" hackathon (Track 3: Build on Open Source Flagsmith).
 
-> Work in progress. Done: the checks and the live self-test. Coming next: the report card page and approve-to-fix.
+> Work in progress. Done: the checks, the live self-test and the report card page. Coming next: approve-to-fix.
+
+## Report card page
+
+```sh
+flagsmith-doctor report        # opens http://127.0.0.1:8765 in your browser
+```
+
+The page runs every check, shows how Doctor knows each result, and runs the live self-test with each step appearing as it happens. It only listens on this computer. `#selftest=Production` in the address opens the self-test and starts it in that environment.
 
 ## Checks
 
 ```sh
 flagsmith-doctor check          # the report card in your terminal
 flagsmith-doctor check --json   # the same, for scripts and CI
+flagsmith-doctor check -v       # also show how Doctor knows each result
 ```
 
 Doctor reads the live Flagsmith containers through Docker, so it sees the values your server really uses.

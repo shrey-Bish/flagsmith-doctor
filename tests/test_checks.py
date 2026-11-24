@@ -39,9 +39,10 @@ def healthy_containers(**api_env):
     ]
 
 
-def ctx(containers=None, storage=None, envs=(DEV,)) -> Context:
+def ctx(containers=None, storage=None, envs=(DEV,), running=None) -> Context:
     c = Context(URL, admin=None, environments=list(envs), containers=containers)
     c._storage = storage if storage is not None else {e.api_key: STORAGE_WITH_EVENTS for e in envs}
+    c._running = running if running is not None else {e.api_key: 1 for e in envs}
     return c
 
 
@@ -71,16 +72,30 @@ def test_frontend_url_for_another_host_is_amber():
     assert r.status == AMBER
 
 
-def test_storage_off_in_one_environment():
+def test_storage_off_where_an_experiment_runs():
     c = ctx(healthy_containers(), {"dev-key": STORAGE_WITH_EVENTS, "prod-key": []}, envs=(DEV, PROD))
     storage, ab = checks.check_storage(c), checks.check_ab_results(c)
     assert storage.status == RED and "Production" in storage.line
     assert ab.status == RED and ab.line.startswith("Fix experiment storage first")
+    assert any("Production: 0 storage" in e for e in storage.evidence)
 
 
-def test_storage_on_but_no_results_points_to_the_cloud():
+def test_storage_off_with_no_experiments_is_only_worth_a_look():
+    c = ctx(healthy_containers(), {"dev-key": STORAGE_WITH_EVENTS, "prod-key": []}, envs=(DEV, PROD),
+            running={"dev-key": 0, "prod-key": 0})
+    assert checks.check_storage(c).status == AMBER
+    ab = checks.check_ab_results(c)
+    assert ab.status == GREEN and ab.shown_title == "No A/B tests running yet"
+
+
+def test_running_experiment_with_no_results_points_to_the_cloud():
     r = checks.check_ab_results(ctx(healthy_containers(), {"dev-key": STORAGE_EMPTY}))
     assert r.status == RED and "cloud" in r.line and r.steps
+
+
+def test_every_check_says_how_it_knows():
+    for result in checks.run_checks(ctx(healthy_containers())):
+        assert result.evidence, result.id
 
 
 def test_default_secrets_are_named():
