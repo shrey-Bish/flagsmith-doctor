@@ -1,8 +1,15 @@
 # Flagsmith Doctor
 
-**Your self-hosted Flagsmith can quietly break your experiments, and your app never finds out.** Flagsmith Doctor checks the server itself, not the experiment. It explains every problem in plain English, shows the evidence, proves with a live round trip that switches and A/B results really work, and fixes what's safe once you approve. Every fix can be undone.
+[![tests](https://github.com/shrey-Bish/flagsmith-doctor/actions/workflows/tests.yml/badge.svg)](https://github.com/shrey-Bish/flagsmith-doctor/actions/workflows/tests.yml)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB)
+![Flagsmith 2.295](https://img.shields.io/badge/self--hosted%20Flagsmith-2.295-3E9E5C)
+[![MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
+
+**Your self-hosted Flagsmith can quietly break your experiments while your app carries on as if nothing happened.** Flagsmith Doctor checks the server itself, not the experiment. It explains every problem in plain English, shows the evidence, proves with a live round trip that switches and A/B results really work, and fixes what's safe once you approve. Every fix can be undone.
 
 ![The report card: "Not yet.", with the slow-database check open to show how Doctor knows](docs/images/report-card.png)
+
+**Demo video (2 min):** DEMO_VIDEO_LINK · real recordings of Doctor running against a live self-hosted Flagsmith.
 
 Built solo by **Shrey Bishnoi** (registered as team Toggle Tribe) for the WeMakeDevs *Toggle Wars* hackathon, Track 3: Build on Open Source Flagsmith.
 
@@ -70,18 +77,20 @@ On my test server the switch reached the app in under a second, and the result w
 
 ![Approve a fix: the exact line that will be added, and a warning that the database restarts](docs/images/approve-fix.png)
 
-Before you approve, Doctor shows the exact line it will add or change, what stays the same, and how long Flagsmith will be unavailable. Nothing changes until you approve, and every fix can be undone. After a fix, Doctor runs every check again, so you see the result: on my test server the slow-database check went from about 1.6 seconds to 0.13 seconds and turned green.
+Before you approve, Doctor shows the exact line it will add or change, what stays the same, and how long Flagsmith will be unavailable. Nothing changes until you approve, and every fix can be undone. After a fix, Doctor runs every check again by itself. In the demo recording, the slow-database check went from 2.1 seconds to 0.01 seconds:
+
+![After the fix: "That's fixed.", database lookups are quick, 0.01 s](docs/images/after-fix.png)
 
 | Fix | What it does |
 | --- | --- |
-| `database` | Adds `command: ["postgres", "-c", "jit=off"]` to the database in `docker-compose.yml`, then restarts the database. The workaround from [#9132](https://github.com/Flagsmith/flagsmith/issues/9132), until [#9142](https://github.com/Flagsmith/flagsmith/pull/9142) is released. |
+| `database` | Adds `command: ["postgres", "-c", "jit=off"]` to the database in `docker-compose.yml`, then restarts the database and Flagsmith. The workaround from [#9132](https://github.com/Flagsmith/flagsmith/issues/9132), until [#9142](https://github.com/Flagsmith/flagsmith/pull/9142) is released. |
 | `storage` | Switches on experiment storage (Flagsmith's own database) through the API, in every environment that's missing it. No restart. |
 | `login` | Adds `FLAGSMITH_FRONTEND_URL` to `docker-compose.yml`, then restarts Flagsmith. |
 | `network` | Binds published ports to `127.0.0.1` in `docker-compose.yml`, then restarts Flagsmith. |
 
 What I measured, so the warnings say what really happens:
 
-- **Restarts:** Flagsmith or its database couldn't answer for 15 to 30 seconds. People who were signed in stayed signed in. After a database restart each server process fails once on its old connection, so Doctor waits for 8 good database-backed answers in a row before it calls a fix done.
+- **Restarts:** Flagsmith couldn't answer for 15 to 45 seconds, longer when the computer was busy. People who were signed in stayed signed in. After a database restart each server process fails once on its old connection, so Doctor waits for 8 good database-backed answers in a row before it calls a fix done.
 - **Undo for setup-file fixes** restores the copy Doctor saved next to the file (`docker-compose.yml.doctor-backup-<time>`), then restarts. It refuses if the file has changed since the fix, so it never throws your own edits away. I checked the file comes back byte for byte.
 - **Undo for storage** switches storage off again. Results already stored are kept, and come back if you switch storage on again; until then, new results are thrown away. Before you confirm, Doctor says how many results arrived since the fix.
 
@@ -116,6 +125,13 @@ Flagsmith is the thing being examined, and also the tool doing the examining:
 - The self-test touches nothing your users see. Its switch starts off, is used for a few seconds and is deleted. Each run that reaches storage leaves its test result there, under that run's own name. It isn't linked to any real experiment, and Flagsmith's API has no way to delete it.
 - The database check only sends made-up keys, which Flagsmith refuses with a 403. They leave lines like `Environment with api_key doctor-probe-1a2b3c4d does not exist` and `Forbidden: /api/v1/flags/` in Flagsmith's logs; after a fix, the key is `doctor-restart-probe`. Those lines come from Doctor.
 - Doctor never changes anything without an approval, and never prints your password.
+
+## Contributions back to Flagsmith
+
+Found while building Doctor, both opened on 29 Nov 2026:
+
+- Issue [#9180](https://github.com/Flagsmith/flagsmith/issues/9180): on self-hosted Flagsmith, A/B results are dropped when an environment has no experiment storage, and `track_event()` returns normally, with only a log warning.
+- Pull request [#9181](https://github.com/Flagsmith/flagsmith/pull/9181): set `FLAGSMITH_FRONTEND_URL` in the official `docker-compose.yml`, so the CLI login opens the right page.
 
 ## Tested with
 

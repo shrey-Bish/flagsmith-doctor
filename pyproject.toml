@@ -1,15 +1,30 @@
 [project]
 name = "flagsmith-doctor"
 version = "0.1.0"
-description = "Check a self-hosted Flagsmith, explain problems in plain English, and fix what's safe."
+description = "Checks a self-hosted Flagsmith for problems that quietly break experiments, proves it with a live round trip, and fixes what's safe once you approve."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-authors = [{ name = "Toggle Tribe" }]
+authors = [{ name = "Shrey Bishnoi" }]
+keywords = ["flagsmith", "feature-flags", "self-hosted", "ab-testing", "experimentation", "docker", "health-check"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Systems Administration",
+]
 dependencies = [
     "flagsmith>=6.7,<7",
     "requests>=2.28",
 ]
+
+[project.urls]
+Homepage = "https://github.com/shrey-Bish/flagsmith-doctor"
+Issues = "https://github.com/shrey-Bish/flagsmith-doctor/issues"
 
 [dependency-groups]
 dev = ["pytest>=8"]
