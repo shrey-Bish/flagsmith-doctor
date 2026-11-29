@@ -1,6 +1,6 @@
 """The checks behind the report card.
 
-Each check looks at one thing that tripped us up while self-hosting
+Each check looks at one thing that tripped me up while self-hosting
 Flagsmith, and answers in plain English:
 
 * status: red (needs fixing), amber (worth a look), green (healthy),
@@ -347,8 +347,8 @@ PR_9142 = "https://github.com/Flagsmith/flagsmith/pull/9142"
 ISSUE_9013 = "https://github.com/Flagsmith/flagsmith/issues/9013"
 SDK_TIMEOUT_SECONDS = 3  # Flagsmith Python SDK 6.7: EVENTS_REQUEST_TIMEOUT_SECONDS
 PROBES = 3
-SLOW, VERY_SLOW = 0.3, 1.0  # seconds; without JIT the lookup took about 0.01s on our test server
-NEWEST_POSTGRES = {15: 20}  # newest minor release per major version we know of (Nov 2026)
+SLOW, VERY_SLOW = 0.3, 1.0  # seconds; without JIT the lookup took about 0.01s on the author's test server
+NEWEST_POSTGRES = {15: 20}  # newest minor release per major version known when this was written (Nov 2026)
 
 
 def time_uncached_lookups(base_url: str) -> list[float]:
@@ -391,7 +391,7 @@ def check_database_speed(ctx: Context) -> CheckResult:
     ]
     slowest = max(times)
     r.evidence.append(
-        "For reference: on the Doctor team's test server (official setup, JIT on), this lookup took "
+        "For reference: on the Doctor author's test server (official setup, JIT on), this lookup took "
         "up to 4.5 s soon after a restart, past the SDK's limit"
     )
     if typical < SLOW:

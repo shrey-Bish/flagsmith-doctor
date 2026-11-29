@@ -4,13 +4,13 @@
 
 ![The report card: "Not yet.", with the slow-database check open to show how Doctor knows](docs/images/report-card.png)
 
-Built by **Toggle Tribe** for the WeMakeDevs *Toggle Wars* hackathon, Track 3: Build on Open Source Flagsmith.
+Built solo by **Shrey Bishnoi** (registered as team Toggle Tribe) for the WeMakeDevs *Toggle Wars* hackathon, Track 3: Build on Open Source Flagsmith.
 
 ## Why
 
-Experiment checkers look at your experiment: its traffic, its wiring, its results. But on a self-hosted Flagsmith, some of the causes of missing or doubled A/B results live in the server, where an experiment checker can't see or fix them. We self-hosted Flagsmith with the official `docker-compose.yml`, logged everything that went wrong, and found that most of it failed quietly:
+Experiment checkers look at your experiment: its traffic, its wiring, its results. But on a self-hosted Flagsmith, some of the causes of missing or doubled A/B results live in the server, where an experiment checker can't see or fix them. I self-hosted Flagsmith with the official `docker-compose.yml`, logged everything that went wrong, and found that most of it failed quietly:
 
-- **A slow database lookup makes the SDK give up.** With the official setup, Postgres' JIT setting is on, and it makes Flagsmith's environment lookup take seconds instead of milliseconds whenever Flagsmith hasn't cached the environment ([Flagsmith issue #9132](https://github.com/Flagsmith/flagsmith/issues/9132)). The Python SDK stops waiting for an A/B result send after 3 seconds, so results get sent twice or lost. On our server, the lookup took 1.4 to 2.8 seconds, and up to 4.5 seconds soon after a restart. With JIT off it took 0.01 to 0.16 seconds.
+- **A slow database lookup makes the SDK give up.** With the official setup, Postgres' JIT setting is on, and it makes Flagsmith's environment lookup take seconds instead of milliseconds whenever Flagsmith hasn't cached the environment ([Flagsmith issue #9132](https://github.com/Flagsmith/flagsmith/issues/9132)). The Python SDK stops waiting for an A/B result send after 3 seconds, so results get sent twice or lost. On my test server, the lookup took 1.4 to 2.8 seconds, and up to 4.5 seconds soon after a restart. With JIT off it took 0.01 to 0.16 seconds.
 - **A/B results vanish without a word.** If experiment storage is off in an environment, the server answers the SDK with a 404 and the SDK drops the results, logging a single warning. Your app carries on as if nothing happened. There's no setting to switch it on for every environment ([#8853](https://github.com/Flagsmith/flagsmith/issues/8853)).
 - **The command-line login opens a page that doesn't exist.** The official setup file doesn't set `FLAGSMITH_FRONTEND_URL`, so Flagsmith tells the CLI to sign in at `localhost:8080`.
 - **Default secrets ship in the setup file**: `DJANGO_SECRET_KEY: secret`, `WAREHOUSE_CREDENTIALS_SECRET: secret` and the database password `password`.
@@ -64,13 +64,13 @@ A real round trip through your Flagsmith. Doctor makes a throwaway switch, flips
 | --- | --- |
 | ![Self-test passing in Development](docs/images/selftest-development.png) | ![Self-test in Production: results would be lost](docs/images/selftest-production.png) |
 
-On our test server the switch reached the app in under a second, and the result was in storage about 2 seconds after it was sent. If storage is off where no A/B test runs yet, the self-test says **Almost.**: results would be lost once one starts. If a test is running there, it says **Not yet.**: results are being lost right now. If storage holds so many result names that Flagsmith only lists some of them, Doctor says it couldn't confirm, rather than guessing.
+On my test server the switch reached the app in under a second, and the result was in storage about 2 seconds after it was sent. If storage is off where no A/B test runs yet, the self-test says **Almost.**: results would be lost once one starts. If a test is running there, it says **Not yet.**: results are being lost right now. If storage holds so many result names that Flagsmith only lists some of them, Doctor says it couldn't confirm, rather than guessing.
 
 ### 3. Approve-to-fix
 
 ![Approve a fix: the exact line that will be added, and a warning that the database restarts](docs/images/approve-fix.png)
 
-Before you approve, Doctor shows the exact line it will add or change, what stays the same, and how long Flagsmith will be unavailable. Nothing changes until you approve, and every fix can be undone. After a fix, Doctor runs every check again, so you see the result: on our server the slow-database check went from about 1.6 seconds to 0.13 seconds and turned green.
+Before you approve, Doctor shows the exact line it will add or change, what stays the same, and how long Flagsmith will be unavailable. Nothing changes until you approve, and every fix can be undone. After a fix, Doctor runs every check again, so you see the result: on my test server the slow-database check went from about 1.6 seconds to 0.13 seconds and turned green.
 
 | Fix | What it does |
 | --- | --- |
@@ -79,10 +79,10 @@ Before you approve, Doctor shows the exact line it will add or change, what stay
 | `login` | Adds `FLAGSMITH_FRONTEND_URL` to `docker-compose.yml`, then restarts Flagsmith. |
 | `network` | Binds published ports to `127.0.0.1` in `docker-compose.yml`, then restarts Flagsmith. |
 
-What we measured, so the warnings say what really happens:
+What I measured, so the warnings say what really happens:
 
 - **Restarts:** Flagsmith or its database couldn't answer for 15 to 30 seconds. People who were signed in stayed signed in. After a database restart each server process fails once on its old connection, so Doctor waits for 8 good database-backed answers in a row before it calls a fix done.
-- **Undo for setup-file fixes** restores the copy Doctor saved next to the file (`docker-compose.yml.doctor-backup-<time>`), then restarts. It refuses if the file has changed since the fix, so it never throws your own edits away. We checked the file comes back byte for byte.
+- **Undo for setup-file fixes** restores the copy Doctor saved next to the file (`docker-compose.yml.doctor-backup-<time>`), then restarts. It refuses if the file has changed since the fix, so it never throws your own edits away. I checked the file comes back byte for byte.
 - **Undo for storage** switches storage off again. Results already stored are kept, and come back if you switch storage on again; until then, new results are thrown away. Before you confirm, Doctor says how many results arrived since the fix.
 
 ## Commands

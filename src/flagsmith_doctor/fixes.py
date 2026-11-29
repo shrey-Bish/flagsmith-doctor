@@ -31,7 +31,7 @@ UNDO_DIR = Path.home() / ".flagsmith-doctor" / "undo"
 MARK = "# added by Flagsmith Doctor"
 
 
-# Measured on our test server: offline 15 to 30 seconds; signed-in people stayed signed in.
+# Measured on the author's test server: offline 15 to 30 seconds; signed-in people stayed signed in.
 DOWNTIME = "Flagsmith will be offline for up to about 30 seconds while it restarts. Everyone stays signed in."
 DB_DOWNTIME = (
     "The database restarts, then Flagsmith, so Flagsmith can't answer for up to about 40 seconds. "
