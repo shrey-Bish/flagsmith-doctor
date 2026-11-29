@@ -71,6 +71,7 @@
   .step-row span:first-child { width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--line-2); display: grid; place-items: center; font-size: 13px; font-weight: 600; }
   .step-row span:last-child { font-size: 16px; line-height: 1.5; }
   .evidence { font-family: var(--mono); font-size: 13px; color: var(--ink-3); line-height: 1.6; }
+  .evidence a { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
   .loading { padding: 120px 0; text-align: center; color: var(--muted); font-size: 18px; }
   .error { margin-top: 36px; padding: 22px 24px; border-radius: 20px; background: var(--red-halo); color: var(--red-ink); font-size: 17px; }
 
@@ -179,7 +180,7 @@
         <div>
           <span class="eyebrow">Live self-test</span>
           <span class="test-title" id="test-title">Ready when you are.</span>
-          <p class="test-intro">We make a throwaway switch, flip it, and send one pretend A/B result to your server. Nothing your users see is touched. The test result stays in storage as “doctor_selftest”, not linked to any real experiment.</p>
+          <p class="test-intro">We make a throwaway switch, flip it, and send one pretend A/B result to your server. Nothing your users see is touched.</p>
         </div>
         <div class="test-controls">
           <select id="env" aria-label="Environment"></select>
@@ -227,6 +228,8 @@ let report = null, open = {}, checkedAt = null, plan = null, beforeVerdict = nul
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $ = id => document.getElementById(id);
+// Evidence text, with Flagsmith GitHub links made clickable.
+const proofText = s => esc(s).replace(/https:\/\/github\.com\/Flagsmith\/flagsmith\/(issues|pull)\/\d+/g, u => `<a href="${u}" target="_blank" rel="noopener">${u.replace('https://github.com/Flagsmith/flagsmith/', '').replace('issues/', 'issue #').replace('pull/', 'pull request #')}</a>`);
 
 function show(screen) {
   for (const s of ['report', 'test', 'approve', 'after']) $(s).hidden = screen !== s;
@@ -302,7 +305,7 @@ function renderCheck(c) {
       ${c.steps.map((s, i) => `<div class="step-row"><span>${i + 1}</span><span>${esc(s)}</span></div>`).join('')}</div>`;
   } else if (panel === 'evidence') {
     extra = `<div class="panel"><span class="eyebrow">How Doctor knows</span>
-      ${c.evidence.map(e => `<div class="evidence">${esc(e)}</div>`).join('') || '<div class="evidence">No details.</div>'}</div>`;
+      ${c.evidence.map(e => `<div class="evidence">${proofText(e)}</div>`).join('') || '<div class="evidence">No details.</div>'}</div>`;
   }
   return `<div class="check">
     <span class="check-dot" style="background:${col.dot};box-shadow:0 0 0 7px ${col.halo}"></span>
@@ -407,8 +410,10 @@ function renderAfter(message) {
 }
 
 async function undoFix(id) {
-  const label = { storage: 'experiment storage', login: 'the login link setting', network: 'the network setting' }[id] || id;
-  if (!confirm(`Undo the fix for ${label}?` + (id === 'storage' ? '' : ' Flagsmith will restart once.'))) return;
+  const label = { storage: 'experiment storage', login: 'the login link setting', network: 'the network setting', database: 'the database setting' }[id] || id;
+  const w = await (await fetch(`/api/fix/${id}/undo-warning`)).json();
+  if (w.error) { alert(w.error); return; }
+  if (!confirm(`Undo the fix for ${label}?\n\n${w.warning}`)) return;
   show('report');
   $('report-body').className = 'loading';
   $('report-body').textContent = 'Undoing the fix…';
@@ -502,7 +507,7 @@ function runTest() {
     for (let i = 0; i < STEP_TITLES.length; i++) if ($('m' + i).classList.contains('active')) { $('m' + i).className = 'marker'; $('s' + i).classList.add('waiting'); }
     const kind = { ok: 'good', almost: 'almost', broken: 'bad' }[d.level];
     const proof = d.evidence.length ? `<div><button class="link" style="color:inherit" onclick="this.nextElementSibling.hidden = !this.nextElementSibling.hidden">How Doctor knows</button>
-      <div hidden>${d.evidence.map(x => `<div class="evidence">${esc(x)}</div>`).join('')}</div></div>` : '';
+      <div hidden>${d.evidence.map(x => `<div class="evidence">${proofText(x)}</div>`).join('')}</div></div>` : '';
     $('outcome').innerHTML = `<div class="outcome ${kind}"><div class="outcome-text"><span>${esc(d.summary)}</span>${proof}</div>
       <button class="btn" onclick="show('report'); loadReport()">Back to report card</button></div>`;
   });
@@ -540,6 +545,8 @@ loadReport().then(() => {
   // Deep link: #selftest opens the self-test, #selftest=Production also starts it there.
   const f = location.hash.match(/^#fix=(\w+)$/);
   if (f) { openFix(f[1]); return; }
+  const p = location.hash.match(/^#proof=(\w+)$/);  // #proof=database opens How Doctor knows
+  if (p) { toggle(p[1], 'evidence'); return; }
   const m = location.hash.match(/^#selftest(?:=(.+))?$/);
   if (!m) return;
   show('test');

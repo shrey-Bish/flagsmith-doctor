@@ -31,7 +31,15 @@ UNDO_DIR = Path.home() / ".flagsmith-doctor" / "undo"
 MARK = "# added by Flagsmith Doctor"
 
 
-DOWNTIME = "Flagsmith will be offline for about 30 seconds while it restarts. Everyone will need to sign in again."
+# Measured on our test server: offline 15 to 30 seconds; signed-in people stayed signed in.
+DOWNTIME = "Flagsmith will be offline for up to about 30 seconds while it restarts. Everyone stays signed in."
+DB_DOWNTIME = (
+    "The database restarts, then Flagsmith, so Flagsmith can't answer for up to about 40 seconds. "
+    "Everyone stays signed in."
+)
+
+
+SETTLED = 8  # database-backed answers in a row before a restart counts as done
 
 
 class FixError(Exception):
@@ -65,7 +73,7 @@ class FixPlan:
 
 
 def plan_fix(fix_id: str, ctx: Context) -> FixPlan:
-    planners = {"storage": _plan_storage, "login": _plan_login, "network": _plan_network}
+    planners = {"storage": _plan_storage, "login": _plan_login, "network": _plan_network, "database": _plan_database}
     if fix_id not in planners:
         raise FixError(f"Doctor has no fix called {fix_id!r}. Fixes: {', '.join(planners)}.")
     return planners[fix_id](ctx)
@@ -152,6 +160,44 @@ def _plan_network(ctx: Context) -> FixPlan:
     )
 
 
+def _plan_database(ctx: Context) -> FixPlan:
+    from .docker_info import postgres_setting
+
+    pg = ctx.container("postgres")
+    if pg is None:
+        raise FixError("Doctor can't see Flagsmith's database in Docker, so it can't change its settings.")
+    if postgres_setting(pg, "jit") == "off":
+        raise FixError("The database's JIT setting is already off.")
+    path = _compose_file(pg)
+    text = path.read_text()
+    new_text = turn_off_jit(text, pg.compose_service or "postgres")
+    return FixPlan(
+        id="database",
+        title="Slow database lookups can drop A/B results",
+        summary=(
+            "Turn off the database's JIT setting, so Flagsmith looks environments up in milliseconds "
+            "instead of seconds. This is the fix from Flagsmith issue #9132."
+        ),
+        changes=[Change("Database JIT setting", "On (Postgres default)", "Off")],
+        same=["Your switches and their settings", "Your experiments and their results", "Everything in the database"],
+        time="Takes about 40 seconds.",
+        tech=f"{path}\n" + _diff(text, new_text),
+        restarts=True,
+        preview_label=_preview_label(path, text, new_text),
+        preview=_diff(text, new_text).splitlines(),
+        downtime=DB_DOWNTIME,
+        data={
+            "file": str(path), "new_text": new_text, "project": pg.compose_project,
+            # Flagsmith keeps database connections open; after the database
+            # restarts, each one fails once. Restarting Flagsmith too avoids that.
+            "also_restart": sorted({
+                c.compose_service for c in ctx.containers or []
+                if c.role in ("api", "task-processor") and c.compose_service
+            }),
+        },
+    )
+
+
 # --- apply and undo --------------------------------------------------------------
 
 
@@ -166,7 +212,7 @@ def apply_fix(plan: FixPlan, ctx: Context) -> str:
                 f"environments/{env['key']}/warehouse-connections/",
                 {"warehouse_type": "postgres", "config": {"source": "flagsmith_database"}},
             )
-            made.append({"key": env["key"], "id": conn["id"]})
+            made.append({"key": env["key"], "id": conn["id"], "name": env["name"]})
             _save_undo(plan.id, {"kind": "storage", "connections": made})
         return "Experiment storage is now on in " + " and ".join(e["name"] for e in plan.data["environments"]) + "."
 
@@ -176,10 +222,10 @@ def apply_fix(plan: FixPlan, ctx: Context) -> str:
     shutil.copy2(path, backup)
     _save_undo(plan.id, {
         "kind": "compose", "file": str(path), "backup": str(backup), "project": plan.data["project"],
-        "applied": plan.data["new_text"],
+        "applied": plan.data["new_text"], "also_restart": plan.data.get("also_restart", []),
     })
     path.write_text(plan.data["new_text"])
-    _restart(path, plan.data["project"], ctx.base_url)
+    _restart(path, plan.data["project"], ctx.base_url, plan.data.get("also_restart", []))
     return f"Done. Your old setup file is saved as {backup.name}."
 
 
@@ -193,7 +239,10 @@ def undo_fix(fix_id: str, ctx: Context) -> str:
                 if e.status != 404:
                     raise
         _undo_path(fix_id).unlink()
-        return "Experiment storage is back the way it was."
+        return (
+            "Experiment storage is off again in " + _names_of(record) + ". Results it already stored are "
+            "kept, and come back if you switch it on again. New A/B results will be thrown away until then."
+        )
     path, backup = Path(record["file"]), Path(record["backup"])
     if not backup.exists():
         raise FixError(f"The saved copy {backup} is gone, so Doctor can't undo this.")
@@ -203,9 +252,36 @@ def undo_fix(fix_id: str, ctx: Context) -> str:
             f"Doctor left it alone. The copy from before the fix is {backup}."
         )
     shutil.copy2(backup, path)
-    _restart(path, record["project"], ctx.base_url)
+    _restart(path, record["project"], ctx.base_url, record.get("also_restart", []))
     _undo_path(fix_id).unlink()
     return f"Your setup file is back the way it was (restored from {backup.name})."
+
+
+def undo_warning(fix_id: str, ctx: Context) -> str:
+    """What undoing will do, said before the person confirms."""
+    record = _load_undo(fix_id)
+    if fix_id == "database":
+        return "This turns the database's JIT setting back on, so environment lookups get slow again. " + DB_DOWNTIME
+    if record["kind"] != "storage":
+        return DOWNTIME
+    received = 0
+    for conn in record["connections"]:
+        for c in ctx.admin.warehouse_connections(conn["key"]):
+            if c.get("id") == conn["id"]:
+                received += c.get("total_events_received") or 0
+    stored = (
+        f"{received} A/B result{'s have' if received != 1 else ' has'} been stored since the fix. "
+        "They are kept, and come back if you switch storage on again. " if received else ""
+    )
+    return (
+        f"This switches experiment storage off again in {_names_of(record)}. {stored}"
+        "Until it's back on, new A/B results there are thrown away without telling your app."
+    )
+
+
+def _names_of(record: dict) -> str:
+    names = [c.get("name") or c["key"] for c in record["connections"]]
+    return " and ".join(names)
 
 
 def can_undo(fix_id: str) -> bool:
@@ -252,6 +328,33 @@ def set_compose_env(text: str, key: str, value: str) -> str:
     )
 
 
+def turn_off_jit(text: str, service: str = "postgres") -> str:
+    """Start the database with JIT off: add a command line to its service."""
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, line in enumerate(lines) if re.match(rf"^(\s+){re.escape(service)}:\s*$", line)), None)
+    if start is None:
+        raise FixError(f"Doctor couldn't find the {service} service in your setup file, so it didn't change it.")
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    end = next(
+        (j for j in range(start + 1, len(lines))
+         if lines[j].strip() and not lines[j].lstrip().startswith("#")
+         and len(lines[j]) - len(lines[j].lstrip()) <= indent),
+        len(lines),
+    )
+    block = lines[start + 1:end]
+    if any(re.match(r"^\s+command:", line) for line in block):
+        raise FixError(
+            f"The {service} service already has its own start command, so Doctor left it alone. "
+            "Add “-c jit=off” to that command by hand."
+        )
+    image = next((start + 1 + k for k, line in enumerate(block) if re.match(r"^\s+image:", line)), None)
+    if image is None:
+        raise FixError(f"Doctor couldn't find the {service} service's image line, so it didn't change it.")
+    pad = re.match(r"^(\s*)", lines[image]).group(1)
+    lines.insert(image + 1, f'{pad}command: ["postgres", "-c", "jit=off"] {MARK}\n')
+    return "".join(lines)
+
+
 PORT_LINE = re.compile(r"""^(\s*-\s*)(["']?)(?:0\.0\.0\.0:)?(\d+):(\d+)(/\w+)?\2(\s*(?:#.*)?)$""")
 
 
@@ -289,20 +392,30 @@ def _compose_file(container) -> Path:
     return path
 
 
-def _restart(path: Path, project: str, base_url: str) -> None:
-    cmd = ["docker", "compose", "-f", str(path)] + (["-p", project] if project else []) + ["up", "-d"]
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-    if out.returncode != 0:
-        raise FixError("Flagsmith didn't restart cleanly: " + (out.stderr.strip()[-400:] or "no details"))
+def _restart(path: Path, project: str, base_url: str, also_restart: list[str] | None = None) -> None:
+    compose = ["docker", "compose", "-f", str(path)] + (["-p", project] if project else [])
+    steps = [compose + ["up", "-d"]] + ([compose + ["restart", *also_restart]] if also_restart else [])
+    for cmd in steps:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if out.returncode != 0:
+            raise FixError("Flagsmith didn't restart cleanly: " + (out.stderr.strip()[-400:] or "no details"))
+    # /health/ can answer before the database does, and after a database
+    # restart each server process fails once on its old connection. So wait
+    # for several database-backed answers in a row (a made-up key: 403).
     deadline = time.monotonic() + 180
-    while time.monotonic() < deadline:
+    in_a_row = 0
+    while time.monotonic() < deadline and in_a_row < SETTLED:
         try:
-            if requests.get(f"{base_url}/health/", timeout=3).status_code == 200:
-                return
+            status = requests.get(
+                f"{base_url}/api/v1/flags/", headers={"X-Environment-Key": "doctor-restart-probe"}, timeout=10
+            ).status_code
         except requests.RequestException:
-            pass
-        time.sleep(2)
-    raise FixError("Flagsmith restarted but isn't answering yet. Give it a minute, then run Doctor again.")
+            status = None
+        in_a_row = in_a_row + 1 if status in (401, 403) else 0
+        if in_a_row < SETTLED:
+            time.sleep(0.5 if status else 2)
+    if in_a_row < SETTLED:
+        raise FixError("Flagsmith restarted but isn't answering properly yet. Give it a minute, then run Doctor again.")
 
 
 def _preview_label(path: Path, old: str, new: str) -> str:

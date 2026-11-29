@@ -99,6 +99,16 @@ class FlagsmithAdmin:
                 status=response.status_code,
                 body=data,
             )
+        if response.content and "html" in response.headers.get("Content-Type", ""):
+            # Flagsmith answers unknown /api/v1/ addresses with its dashboard
+            # page and a success code (Flagsmith issue #9175). Don't read that
+            # as a pass.
+            raise DoctorAPIError(
+                f"{method} {path} answered with the dashboard page instead of data, so this Flagsmith "
+                "doesn't have that address. It may be an older version. (Flagsmith issue #9175)",
+                status=404,
+                body=None,
+            )
         return data
 
     # --- lookups -----------------------------------------------------------
@@ -168,6 +178,11 @@ class FlagsmithAdmin:
 
     def warehouse_connections(self, env_key: str) -> list[dict]:
         return _results(self.request("GET", f"environments/{env_key}/warehouse-connections/"))
+
+    def stored_event_names(self, env_key: str, connection_id: int) -> tuple[list[str], bool]:
+        """The A/B result names in one storage connection, and whether the list was cut short."""
+        data = self.request("GET", f"environments/{env_key}/warehouse-connections/{connection_id}/events/") or {}
+        return list(data.get("events") or []), bool(data.get("is_truncated"))
 
 
 def _results(data: Any) -> list:

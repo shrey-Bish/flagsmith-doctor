@@ -39,10 +39,11 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--port", type=int, default=8765, help="Port on this computer (default 8765)")
     rp.add_argument("--no-open", action="store_true", help="Don't open the browser.")
     fx = sub.add_parser("fix", help="Show what a fix will do, and apply it once you approve.")
-    fx.add_argument("fix_id", choices=["login", "storage", "network"])
+    fx.add_argument("fix_id", choices=["login", "storage", "network", "database"])
     fx.add_argument("--yes", "-y", action="store_true", help="Approve without asking.")
     un = sub.add_parser("undo", help="Undo a fix Doctor applied.")
-    un.add_argument("fix_id", choices=["login", "storage", "network"])
+    un.add_argument("fix_id", choices=["login", "storage", "network", "database"])
+    un.add_argument("--yes", "-y", action="store_true", help="Undo without asking.")
     st = sub.add_parser("selftest", help="Run a live round trip: flip a test switch and send a test A/B result.")
     st.add_argument(
         "--environment",
@@ -115,11 +116,15 @@ def _check(admin: FlagsmithAdmin, args, paint) -> int:
 
 
 def _fix(admin: FlagsmithAdmin, args, paint) -> int:
-    from .fixes import FixError, apply_fix, plan_fix, undo_fix
+    from .fixes import FixError, apply_fix, plan_fix, undo_fix, undo_warning
 
     try:
         ctx = build_context(admin)
         if args.command == "undo":
+            print(paint(COLORS[AMBER], "  ! " + undo_warning(args.fix_id, ctx)))
+            if not args.yes and input("Undo it? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("Nothing changed.")
+                return 0
             print(paint(COLORS[GREEN], "✓ " + undo_fix(args.fix_id, ctx)))
             return 0
         plan = plan_fix(args.fix_id, ctx)

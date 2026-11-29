@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from flagsmith_doctor import fixes
-from flagsmith_doctor.fixes import FixError, limit_ports, set_compose_env
+from flagsmith_doctor.fixes import FixError, limit_ports, set_compose_env, turn_off_jit
 
 UPSTREAM = (Path(__file__).parent / "fixtures" / "upstream-docker-compose.yml").read_text()
 
@@ -93,3 +93,26 @@ def test_preview_names_the_exact_lines():
     assert "-      - 8000:8000" in diff and "+      - 127.0.0.1:8000:8000" in diff
     added = set_compose_env(UPSTREAM, "FLAGSMITH_FRONTEND_URL", "http://localhost:8000")
     assert fixes._preview_label(Path("docker-compose.yml"), UPSTREAM, added) == "In docker-compose.yml, this line will be added:"
+
+
+def test_jit_turned_off_in_the_database_service_only():
+    new = turn_off_jit(UPSTREAM)
+    lines = new.splitlines()
+    i = lines.index("    image: postgres:15.5-alpine")
+    assert lines[i + 1] == '    command: ["postgres", "-c", "jit=off"] # added by Flagsmith Doctor'
+    assert len(lines) == len(UPSTREAM.splitlines()) + 1
+
+
+def test_jit_fix_leaves_an_existing_command_alone():
+    with pytest.raises(FixError, match="already has its own start command"):
+        turn_off_jit(turn_off_jit(UPSTREAM))
+
+
+def test_storage_undo_warns_about_results_stored_since(tmp_path, monkeypatch):
+    monkeypatch.setattr(fixes, "UNDO_DIR", tmp_path)
+    fixes._save_undo("storage", {"kind": "storage", "connections": [{"key": "k", "id": 4, "name": "Production"}]})
+    admin = type("A", (), {"warehouse_connections": lambda self, key: [{"id": 4, "total_events_received": 12}]})()
+    ctx = type("Ctx", (), {"admin": admin})()
+    warning = fixes.undo_warning("storage", ctx)
+    assert "12 A/B results have been stored since the fix. They are kept" in warning
+    assert "Production" in warning and "thrown away" in warning

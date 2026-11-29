@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .api import DoctorAPIError, FlagsmithAdmin
 from .checks import RED, build_context, run_checks, verdict
-from .fixes import FixError, apply_fix, can_undo, plan_fix, plan_json, undo_fix
+from .fixes import FixError, apply_fix, can_undo, plan_fix, plan_json, undo_fix, undo_warning
 from .selftest import run_selftest
 
 
@@ -49,6 +49,12 @@ def serve(admin: FlagsmithAdmin, port: int = 8765, open_browser: bool = True) ->
                 try:
                     plan = plan_fix(fix, build_context(admin))
                     self._json(plan_json(plan))
+                except (FixError, DoctorAPIError) as e:
+                    self._json({"error": str(e)}, 400)
+            elif url.path.startswith("/api/fix/") and url.path.endswith("/undo-warning"):
+                try:
+                    fix_id = url.path.removeprefix("/api/fix/").removesuffix("/undo-warning")
+                    self._json({"warning": undo_warning(fix_id, build_context(admin))})
                 except (FixError, DoctorAPIError) as e:
                     self._json({"error": str(e)}, 400)
             elif url.path == "/":

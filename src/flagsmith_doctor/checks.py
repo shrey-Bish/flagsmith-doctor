@@ -12,6 +12,10 @@ Flagsmith, and answers in plain English:
 
 from __future__ import annotations
 
+import re
+import secrets
+import statistics
+import time
 from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import urlparse
@@ -19,7 +23,7 @@ from urllib.parse import urlparse
 import requests
 
 from .api import DoctorAPIError, Environment, FlagsmithAdmin
-from .docker_info import Container, DockerUnavailable, flagsmith_containers
+from .docker_info import Container, DockerUnavailable, flagsmith_containers, postgres_setting
 
 RED, AMBER, GREEN, UNKNOWN = "red", "amber", "green", "unknown"
 
@@ -50,6 +54,7 @@ class Context:
     docker_problem: str = ""
     _storage: dict[str, list[dict]] = field(default_factory=dict)
     _running: dict[str, int] = field(default_factory=dict)
+    _lookups: list[float] | None = None
 
     def container(self, role: str) -> Container | None:
         for c in self.containers or []:
@@ -64,6 +69,12 @@ class Context:
         if env.api_key not in self._storage:
             self._storage[env.api_key] = self.admin.warehouse_connections(env.api_key)
         return self._storage[env.api_key]
+
+    def lookups(self) -> list[float]:
+        """Seconds Flagsmith takes to look up an environment it hasn't cached."""
+        if self._lookups is None:
+            self._lookups = time_uncached_lookups(self.base_url)
+        return self._lookups
 
     def running(self, env: Environment) -> int:
         if env.api_key not in self._running:
@@ -218,7 +229,7 @@ def check_secrets(ctx: Context) -> CheckResult:
             "Replace each “secret” value with a long random one, for example from: "
             "python3 -c \"import secrets; print(secrets.token_urlsafe(50))\"",
             "Change the database password inside the database first, then in the setup file everywhere it appears.",
-            "Restart Flagsmith. Everyone will need to sign in again. Then run Doctor again.",
+            "Restart Flagsmith, then run Doctor again.",
         ],
     )
     api = ctx.container("api")
@@ -331,13 +342,137 @@ def check_services(ctx: Context) -> CheckResult:
     return r
 
 
+ISSUE_9132 = "https://github.com/Flagsmith/flagsmith/issues/9132"
+PR_9142 = "https://github.com/Flagsmith/flagsmith/pull/9142"
+ISSUE_9013 = "https://github.com/Flagsmith/flagsmith/issues/9013"
+SDK_TIMEOUT_SECONDS = 3  # Flagsmith Python SDK 6.7: EVENTS_REQUEST_TIMEOUT_SECONDS
+PROBES = 3
+SLOW, VERY_SLOW = 0.3, 1.0  # seconds; without JIT the lookup took about 0.01s on our test server
+NEWEST_POSTGRES = {15: 20}  # newest minor release per major version we know of (Nov 2026)
+
+
+def time_uncached_lookups(base_url: str) -> list[float]:
+    """Time the lookup behind Flagsmith issue #9132.
+
+    Flagsmith looks an environment up in the database whenever it hasn't
+    cached it. A made-up key is never cached, so each request below runs that
+    lookup. Flagsmith answers 403 and nothing changes.
+    """
+    times = []
+    for _ in range(PROBES):
+        key = f"doctor-probe-{secrets.token_hex(4)}"
+        start = time.monotonic()
+        requests.get(f"{base_url}/api/v1/flags/", headers={"X-Environment-Key": key}, timeout=15)
+        times.append(time.monotonic() - start)
+    return times
+
+
+def check_database_speed(ctx: Context) -> CheckResult:
+    r = CheckResult(
+        "database",
+        "Slow database lookups can drop A/B results",
+        "Database lookups are quick",
+        UNKNOWN,
+        "",
+        fix="database",
+    )
+    times = ctx.lookups()
+    typical = statistics.median(times)
+    pg = ctx.container("postgres")
+    jit = postgres_setting(pg, "jit") if pg is not None and pg.state == "running" else None
+    r.evidence = [
+        f"Timed {len(times)} requests with a made-up environment key, each one an uncached lookup: "
+        + ", ".join(f"{t:.2f}s" for t in times),
+        "Postgres JIT setting: " + (jit or "couldn't read it (Doctor needs Docker for this)"),
+        f"The Flagsmith Python SDK (6.7) gives up sending A/B results after {SDK_TIMEOUT_SECONDS} seconds, "
+        "then tries twice more",
+        f"Flagsmith issue: {ISSUE_9132}",
+        f"Proposed fix in Flagsmith: {PR_9142}",
+    ]
+    if jit != "on":
+        r.fix = None
+    if typical >= VERY_SLOW:
+        r.status = RED
+    elif typical >= SLOW:
+        r.status = AMBER
+    else:
+        r.status = GREEN
+        r.line = (
+            f"Flagsmith looks up an environment it hasn't cached in {typical:.2f} seconds, "
+            f"well inside the SDK's {SDK_TIMEOUT_SECONDS}-second limit."
+        )
+        r.fix = None
+        return r
+    cause = (
+        "The database's JIT setting is on, the default in the official setup, and that is what slows "
+        "this lookup down."
+        if jit == "on"
+        else "JIT is not the cause here, so Doctor has no safe fix for it."
+    )
+    r.line = (
+        f"Each time Flagsmith looks up an environment it hasn't cached, it takes {typical:.1f} seconds. "
+        f"The SDK gives up sending A/B results after {SDK_TIMEOUT_SECONDS} seconds, so on a busier server "
+        f"results get sent twice or lost, and it looks like a bug in your app. {cause}"
+    )
+    return r
+
+
+def check_versions(ctx: Context) -> CheckResult:
+    r = CheckResult(
+        "versions",
+        "Software versions could drift or are out of date",
+        "Software versions pinned and up to date",
+        UNKNOWN,
+        "",
+        minutes=10,
+    )
+    if ctx.containers is None:
+        r.line = _cant_see_server(ctx)
+        return r
+    problems, steps = [], []
+    floating = sorted({c.image for c in ctx.containers if c.role != "postgres" and _tag(c.image) in ("", "latest")})
+    if floating:
+        problems.append(
+            "Flagsmith runs from the “latest” image, so a restart can quietly move you to a new version"
+        )
+        steps.append(
+            "In docker-compose.yml, replace “:latest” on each Flagsmith image with the version you run "
+            "now (shown under How Doctor knows), and upgrade on purpose."
+        )
+    pg = ctx.container("postgres")
+    if pg is not None:
+        m = re.match(r"(\d+)\.(\d+)", _tag(pg.image))
+        if m and int(m.group(1)) in NEWEST_POSTGRES and int(m.group(2)) < NEWEST_POSTGRES[int(m.group(1))]:
+            newest = f"{m.group(1)}.{NEWEST_POSTGRES[int(m.group(1))]}"
+            problems.append(f"the database is Postgres {m.group(1)}.{m.group(2)}, and {newest} has security fixes it lacks")
+            steps.append(
+                f"Back up the database, then change the image to postgres:{newest}-alpine and restart. "
+                "Minor updates like this keep your data as it is."
+            )
+    r.evidence = [f"{c.name}: image {c.image}" for c in ctx.containers] + [
+        f"Running Flagsmith reports version {_running_version(ctx.base_url) or 'unknown'}",
+        f"Raised in Flagsmith issue: {ISSUE_9013}",
+    ]
+    if problems:
+        r.status = AMBER
+        r.line = " ".join(p[0].upper() + p[1:] + "." for p in problems)
+        r.steps = steps + ["Run Doctor again."]
+    else:
+        r.status = GREEN
+        r.line = "Flagsmith and its database run pinned, current versions."
+    return r
+
+
+# Things on the server that quietly break experiments come first.
 CHECKS: list[Callable[[Context], CheckResult]] = [
-    check_login_link,
+    check_database_speed,
     check_storage,
     check_ab_results,
+    check_login_link,
     check_secrets,
     check_network,
     check_services,
+    check_versions,
 ]
 
 
@@ -365,6 +500,18 @@ def verdict(results: list[CheckResult]) -> tuple[str, str]:
 
 
 # --- helpers -------------------------------------------------------------------
+
+
+def _tag(image: str) -> str:
+    name = image.rsplit("/", 1)[-1]
+    return name.split(":", 1)[1] if ":" in name else ""
+
+
+def _running_version(base_url: str) -> str:
+    try:
+        return requests.get(f"{base_url}/version/", timeout=5).json().get("image_tag", "")
+    except (requests.RequestException, ValueError, AttributeError):
+        return ""
 
 
 def _host(url: str) -> str:

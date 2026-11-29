@@ -23,6 +23,9 @@ class Container:
     published: list[tuple[str, str]] = field(default_factory=list)  # (host ip, host port)
     compose_files: list[str] = field(default_factory=list)  # the setup file(s) it was started from
     compose_project: str = ""
+    image: str = ""
+    compose_service: str = ""
+    cmd: list[str] = field(default_factory=list)
 
 
 class DockerUnavailable(Exception):
@@ -60,9 +63,25 @@ def flagsmith_containers() -> list[Container]:
                 published=published,
                 compose_files=[f for f in files.split(",") if f],
                 compose_project=labels.get("com.docker.compose.project", ""),
+                image=c.get("Config", {}).get("Image", ""),
+                compose_service=labels.get("com.docker.compose.service", ""),
+                cmd=list(c.get("Config", {}).get("Cmd") or []),
             )
         )
     return found
+
+
+def postgres_setting(container: Container, name: str) -> str | None:
+    """Ask the running database for one of its settings (e.g. ``jit``)."""
+    user = container.env.get("POSTGRES_USER", "postgres")
+    try:
+        out = subprocess.run(
+            ["docker", "exec", container.name, "psql", "-U", user, "-Atc", f"SHOW {name}"],
+            capture_output=True, text=True, timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
 
 
 def _role(c: dict) -> str:

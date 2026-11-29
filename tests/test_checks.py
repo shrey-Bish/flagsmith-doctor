@@ -26,8 +26,9 @@ SAFE_ENV = {
 }
 
 
-def box(role, state="running", env=None, published=None, exit_code=0, health="healthy"):
-    return Container(role, role, state, health, exit_code, env or {}, published or [])
+def box(role, state="running", env=None, published=None, exit_code=0, health="healthy", image=None):
+    image = image or ("postgres:15.20-alpine" if role == "postgres" else "docker.flagsmith.com/flagsmith/flagsmith:2.295.2")
+    return Container(role, role, state, health, exit_code, env or {}, published or [], image=image)
 
 
 def healthy_containers(**api_env):
@@ -39,11 +40,15 @@ def healthy_containers(**api_env):
     ]
 
 
-def ctx(containers=None, storage=None, envs=(DEV,), running=None) -> Context:
+def ctx(containers=None, storage=None, envs=(DEV,), running=None, lookups=(0.01, 0.02, 0.01)) -> Context:
     c = Context(URL, admin=None, environments=list(envs), containers=containers)
     c._storage = storage if storage is not None else {e.api_key: STORAGE_WITH_EVENTS for e in envs}
     c._running = running if running is not None else {e.api_key: 1 for e in envs}
+    c._lookups = list(lookups)
     return c
+
+
+JIT = {"value": "off"}
 
 
 LOGIN_PAGE = {"value": "http://localhost:8000/oauth/authorize/"}
@@ -60,11 +65,13 @@ def server_answers(monkeypatch):
             return {"authorization_endpoint": LOGIN_PAGE["value"]}
 
     monkeypatch.setattr(checks.requests, "get", lambda *a, **k: Ok())
+    JIT["value"] = "off"
+    monkeypatch.setattr(checks, "postgres_setting", lambda container, name: JIT["value"])
 
 
 def test_all_healthy_is_ready():
     results = checks.run_checks(ctx(healthy_containers()))
-    assert [r.status for r in results] == [GREEN] * 6
+    assert [r.status for r in results] == [GREEN] * 8
     assert verdict(results)[0] == "Ready."
 
 
@@ -165,3 +172,37 @@ def test_default_secrets_turn_red_when_open_to_the_network():
     containers[0].published = [("0.0.0.0", "8000")]
     r = checks.check_secrets(ctx(containers))
     assert r.status == RED and "anyone nearby" in r.line
+
+
+def test_slow_lookups_with_jit_on_are_red_and_fixable():
+    JIT["value"] = "on"
+    r = checks.check_database_speed(ctx(healthy_containers(), lookups=(1.55, 1.59, 2.78)))
+    assert r.status == RED and r.fix == "database"
+    assert "1.6 seconds" in r.line and "3 seconds" in r.line and "JIT setting is on" in r.line
+    assert any("issues/9132" in e for e in r.evidence) and any("pull/9142" in e for e in r.evidence)
+    assert any("1.55s, 1.59s, 2.78s" in e for e in r.evidence)
+
+
+def test_slow_lookups_without_jit_are_not_offered_the_jit_fix():
+    r = checks.check_database_speed(ctx(healthy_containers(), lookups=(1.5, 1.5, 1.5)))
+    assert r.status == RED and r.fix is None and "JIT is not the cause" in r.line
+
+
+def test_quick_lookups_are_green_even_with_jit_on():
+    JIT["value"] = "on"
+    r = checks.check_database_speed(ctx(healthy_containers(), lookups=(0.02, 0.05, 0.01)))
+    assert r.status == GREEN and r.fix is None
+
+
+def test_somewhat_slow_lookups_are_worth_a_look():
+    JIT["value"] = "on"
+    assert checks.check_database_speed(ctx(healthy_containers(), lookups=(0.4, 0.5, 0.4))).status == AMBER
+
+
+def test_latest_image_and_old_postgres_are_worth_a_look():
+    containers = healthy_containers()
+    containers[0].image = "docker.flagsmith.com/flagsmith/flagsmith:latest"
+    containers[3].image = "postgres:15.5-alpine"
+    r = checks.check_versions(ctx(containers))
+    assert r.status == AMBER and "latest" in r.line and "15.5" in r.line and "15.20" in r.line
+    assert r.line.count(".") >= 2 and len(r.steps) == 3
