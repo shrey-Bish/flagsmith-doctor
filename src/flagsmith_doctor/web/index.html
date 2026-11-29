@@ -370,7 +370,7 @@ async function openFix(id) {
 
 async function applyFix() {
   beforeVerdict = report.verdict;
-  $('approve-buttons').innerHTML = `<span class="busy">Fixing${plan.restarts ? ' and restarting Flagsmith, about 30 seconds' : ''}…</span>`;
+  $('approve-buttons').innerHTML = `<span class="busy">Fixing${plan.restarts ? ' and restarting Flagsmith. ' + esc(plan.time.replace(/\.$/, '')) : ''}…</span>`;
   const res = await post(`/api/fix/${plan.id}/apply`);
   if (res.error) {
     $('approve-buttons').innerHTML = `<div class="error" style="margin:0">${esc(res.error)}</div>`;
