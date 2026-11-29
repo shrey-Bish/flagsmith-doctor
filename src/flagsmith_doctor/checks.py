@@ -347,6 +347,7 @@ PR_9142 = "https://github.com/Flagsmith/flagsmith/pull/9142"
 ISSUE_9013 = "https://github.com/Flagsmith/flagsmith/issues/9013"
 SDK_TIMEOUT_SECONDS = 3  # Flagsmith Python SDK 6.7: EVENTS_REQUEST_TIMEOUT_SECONDS
 PROBES = 3
+PROBE_TIMEOUT = 30  # seconds; a busy server right after a restart has taken 12 s
 SLOW, VERY_SLOW = 0.3, 1.0  # seconds; without JIT the lookup took about 0.01s on the author's test server
 NEWEST_POSTGRES = {15: 20}  # newest minor release per major version known when this was written (Nov 2026)
 
@@ -362,7 +363,7 @@ def time_uncached_lookups(base_url: str) -> list[float]:
     for _ in range(PROBES):
         key = f"doctor-probe-{secrets.token_hex(4)}"
         start = time.monotonic()
-        requests.get(f"{base_url}/api/v1/flags/", headers={"X-Environment-Key": key}, timeout=15)
+        requests.get(f"{base_url}/api/v1/flags/", headers={"X-Environment-Key": key}, timeout=PROBE_TIMEOUT)
         times.append(time.monotonic() - start)
     return times
 
@@ -376,7 +377,16 @@ def check_database_speed(ctx: Context) -> CheckResult:
         "",
         fix="database",
     )
-    times = ctx.lookups()
+    try:
+        times = ctx.lookups()
+    except requests.RequestException as e:
+        r.line = (
+            "Flagsmith didn't answer in time, so Doctor couldn't time the lookup. "
+            "If it just restarted, check again in a minute."
+        )
+        r.evidence = [f"GET {ctx.base_url}/api/v1/flags/ with a made-up key: {type(e).__name__}"]
+        r.fix = None
+        return r
     typical = statistics.median(times)
     pg = ctx.container("postgres")
     jit = postgres_setting(pg, "jit") if pg is not None and pg.state == "running" else None
@@ -483,6 +493,13 @@ CHECKS: list[Callable[[Context], CheckResult]] = [
 ]
 
 
+CHECK_IDS = {
+    check_database_speed: "database", check_storage: "storage", check_ab_results: "ab",
+    check_login_link: "login", check_secrets: "secrets", check_network: "network",
+    check_services: "services", check_versions: "versions",
+}
+
+
 def run_checks(ctx: Context) -> list[CheckResult]:
     results = []
     for check in CHECKS:
@@ -490,7 +507,8 @@ def run_checks(ctx: Context) -> list[CheckResult]:
             results.append(check(ctx))
         except (DoctorAPIError, requests.RequestException) as e:
             name = check.__name__.removeprefix("check_").replace("_", " ")
-            results.append(CheckResult(name, f"Couldn't check {name}", "", UNKNOWN, str(e)))
+            # Keep the check's own id, so a fix's after screen still finds it.
+            results.append(CheckResult(CHECK_IDS.get(check, name), f"Couldn't check {name}", "", UNKNOWN, str(e)))
     return results
 
 

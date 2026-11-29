@@ -384,14 +384,16 @@ async function applyFix() {
 
 function renderAfter(message) {
   show('after');
-  const check = report.checks.find(c => c.fix === plan.id);
+  // A healthy check no longer offers its fix, so find it by its own id first.
+  const check = report.checks.find(c => c.id === plan.id) || report.checks.find(c => c.fix === plan.id);
   const fixed = check && check.status === 'green';
+  const unsure = !check || check.status === 'unknown';
   const col = COLORS[check ? check.status : 'unknown'];
   const worst = ['red', 'amber'].find(s => report.checks.some(c => c.status === s)) || 'green';
   const next = report.checks.find(c => c.fix && (c.status === 'red' || c.status === 'amber'));
   $('after-body').innerHTML = `
     <div><span class="eyebrow">Fix applied · checked again</span>
-      <div class="big-title">${fixed ? 'That’s fixed.' : 'Not fixed yet.'}</div></div>
+      <div class="big-title">${fixed ? 'That’s fixed.' : unsure ? 'Couldn’t check yet.' : 'Not fixed yet.'}</div></div>
     <div class="check" style="grid-template-columns:auto minmax(0,1fr)">
       <span class="check-dot" style="background:${col.dot};box-shadow:0 0 0 7px ${col.halo}"></span>
       <div><div class="check-title"><b>${esc(check ? check.shown_title : plan.title)}</b>

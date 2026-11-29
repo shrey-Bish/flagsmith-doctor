@@ -215,3 +215,31 @@ def test_latest_image_and_old_postgres_are_worth_a_look():
     r = checks.check_versions(ctx(containers))
     assert r.status == AMBER and "latest" in r.line and "15.5" in r.line and "15.20" in r.line
     assert r.line.count(".") >= 2 and len(r.steps) == 3
+
+
+def test_database_check_says_when_flagsmith_does_not_answer():
+    c = ctx(healthy_containers())
+    c._lookups = None
+    def boom(url):
+        raise checks.requests.ReadTimeout("slow")
+    import pytest
+    mp = pytest.MonkeyPatch()
+    mp.setattr(checks, "time_uncached_lookups", boom)
+    try:
+        r = checks.check_database_speed(c)
+    finally:
+        mp.undo()
+    assert r.status == UNKNOWN and r.id == "database" and r.fix is None and "didn't answer in time" in r.line
+
+
+def test_a_failing_check_keeps_its_id():
+    def broken(ctx):
+        raise checks.DoctorAPIError("down")
+    checks.CHECK_IDS[broken] = "storage"
+    original = checks.CHECKS[:]
+    checks.CHECKS[:] = [broken]
+    try:
+        assert checks.run_checks(ctx(healthy_containers()))[0].id == "storage"
+    finally:
+        checks.CHECKS[:] = original
+        del checks.CHECK_IDS[broken]
