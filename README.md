@@ -7,9 +7,9 @@
 
 **Your self-hosted Flagsmith can quietly break your experiments while your app carries on as if nothing happened.** Flagsmith Doctor checks the server itself, not the experiment. It explains every problem in plain English, shows the evidence, proves with a live round trip that switches and A/B results really work, and fixes what's safe once you approve. Every fix can be undone.
 
-![The report card: "Not yet.", with the slow-database check open to show how Doctor knows](docs/images/report-card.png)
-
 **Demo video (2 min):** [watch or download](https://github.com/shrey-Bish/flagsmith-doctor/releases/download/v0.1.0/flagsmith-doctor-demo.mp4) · real recordings of Doctor running against a live self-hosted Flagsmith.
+
+![The report card: "Not yet.", with the slow-database check open to show how Doctor knows](docs/images/report-card.png)
 
 Built solo by **Shrey Bishnoi** (registered as team Toggle Tribe) for the WeMakeDevs *Toggle Wars* hackathon, Track 3: Build on Open Source Flagsmith.
 
