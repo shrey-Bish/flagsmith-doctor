@@ -9,7 +9,7 @@
 
 ![The report card: "Not yet.", with the slow-database check open to show how Doctor knows](docs/images/report-card.png)
 
-**Demo video (2 min):** DEMO_VIDEO_LINK · real recordings of Doctor running against a live self-hosted Flagsmith.
+**Demo video (2 min):** [watch or download](https://github.com/shrey-Bish/flagsmith-doctor/releases/download/v0.1.0/flagsmith-doctor-demo.mp4) · real recordings of Doctor running against a live self-hosted Flagsmith.
 
 Built solo by **Shrey Bishnoi** (registered as team Toggle Tribe) for the WeMakeDevs *Toggle Wars* hackathon, Track 3: Build on Open Source Flagsmith.
 
