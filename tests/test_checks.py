@@ -178,14 +178,23 @@ def test_slow_lookups_with_jit_on_are_red_and_fixable():
     JIT["value"] = "on"
     r = checks.check_database_speed(ctx(healthy_containers(), lookups=(1.55, 1.59, 2.78)))
     assert r.status == RED and r.fix == "database"
-    assert "1.6 seconds" in r.line and "3 seconds" in r.line and "JIT setting is on" in r.line
+    assert "1.6 s" in r.line and "slowest: 2.8 s" in r.line and "at 3 s" in r.line and "JIT setting" in r.line
+    assert "hasn't cached" in r.line
     assert any("issues/9132" in e for e in r.evidence) and any("pull/9142" in e for e in r.evidence)
     assert any("1.55s, 1.59s, 2.78s" in e for e in r.evidence)
 
 
-def test_slow_lookups_without_jit_are_not_offered_the_jit_fix():
+def test_slow_lookups_without_jit_are_amber_with_no_fix():
+    # The cause isn't confirmed, so Doctor doesn't claim it: amber, not red.
     r = checks.check_database_speed(ctx(healthy_containers(), lookups=(1.5, 1.5, 1.5)))
-    assert r.status == RED and r.fix is None and "JIT is not the cause" in r.line
+    assert r.status == AMBER and r.fix is None and "JIT is off" in r.line
+
+
+def test_slow_lookups_without_docker_are_amber():
+    c = ctx(healthy_containers(), lookups=(1.5, 1.5, 1.5))
+    c.containers = None
+    r = checks.check_database_speed(c)
+    assert r.status == AMBER and r.fix is None and "couldn't read the JIT setting" in r.line
 
 
 def test_quick_lookups_are_green_even_with_jit_on():

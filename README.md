@@ -10,7 +10,7 @@ Built by **Toggle Tribe** for the WeMakeDevs *Toggle Wars* hackathon, Track 3: B
 
 Experiment checkers look at your experiment: its traffic, its wiring, its results. But on a self-hosted Flagsmith, some of the causes of missing or doubled A/B results live in the server, where an experiment checker can't see or fix them. We self-hosted Flagsmith with the official `docker-compose.yml`, logged everything that went wrong, and found that most of it failed quietly:
 
-- **A slow database lookup makes the SDK give up.** With the official setup, Postgres' JIT setting is on, and it makes Flagsmith's environment lookup take seconds instead of milliseconds ([Flagsmith issue #9132](https://github.com/Flagsmith/flagsmith/issues/9132)). The Python SDK stops waiting for an A/B result send after 3 seconds, so results get sent twice or lost. On our server, the lookup took 1.4 to 2.8 seconds, and up to 3.8 seconds just after a database restart. With JIT off it took 0.01 to 0.16 seconds.
+- **A slow database lookup makes the SDK give up.** With the official setup, Postgres' JIT setting is on, and it makes Flagsmith's environment lookup take seconds instead of milliseconds whenever Flagsmith hasn't cached the environment ([Flagsmith issue #9132](https://github.com/Flagsmith/flagsmith/issues/9132)). The Python SDK stops waiting for an A/B result send after 3 seconds, so results get sent twice or lost. On our server, the lookup took 1.4 to 2.8 seconds, and up to 4.5 seconds soon after a restart. With JIT off it took 0.01 to 0.16 seconds.
 - **A/B results vanish without a word.** If experiment storage is off in an environment, the server answers the SDK with a 404 and the SDK drops the results, logging a single warning. Your app carries on as if nothing happened. There's no setting to switch it on for every environment ([#8853](https://github.com/Flagsmith/flagsmith/issues/8853)).
 - **The command-line login opens a page that doesn't exist.** The official setup file doesn't set `FLAGSMITH_FRONTEND_URL`, so Flagsmith tells the CLI to sign in at `localhost:8080`.
 - **Default secrets ship in the setup file**: `DJANGO_SECRET_KEY: secret`, `WAREHOUSE_CREDENTIALS_SECRET: secret` and the database password `password`.
@@ -45,7 +45,7 @@ docker compose up -d        # wait about a minute, then create your account at h
 
 | Check | What it catches | How Doctor knows |
 | --- | --- | --- |
-| Database speed | Environment lookups slow enough to push A/B result sends toward the SDK's 3-second limit ([#9132](https://github.com/Flagsmith/flagsmith/issues/9132)) | Times 3 requests with a made-up environment key (Flagsmith never caches one, so each runs the slow lookup and answers 403), and reads the database's `jit` setting |
+| Database speed | Environment lookups slow enough to push A/B result sends toward the SDK's 3-second limit ([#9132](https://github.com/Flagsmith/flagsmith/issues/9132)). **Red** only when lookups take 1 s or more *and* the database's JIT setting is on, the cause confirmed in #9132. Slow with JIT off, or with JIT unreadable, is amber: Doctor doesn't claim a cause it can't confirm | Times 3 requests with a made-up environment key (Flagsmith never caches one, so each runs the slow lookup and answers 403), and reads the database's `jit` setting |
 | Experiment storage | Storage off where an experiment is running, so its results are thrown away | Storage connections and running experiments, per environment |
 | A/B results | An experiment is running but no results ever arrived, so the app is most likely sending them to Flagsmith's cloud | Results received per environment |
 | Login link | The CLI login points at a page that doesn't exist; invite links point at the wrong address | Flagsmith's own login metadata (`/.well-known/oauth-authorization-server`) and the server's settings |
@@ -114,7 +114,7 @@ Flagsmith is the thing being examined, and also the tool doing the examining:
 
 - The report card page only listens on `127.0.0.1`. Anything that changes your server needs a secret token that only the page knows, and the request must be addressed to `127.0.0.1`, so another website open in your browser can't trigger a fix.
 - The self-test touches nothing your users see. Its switch starts off, is used for a few seconds and is deleted. Each run that reaches storage leaves its test result there, under that run's own name. It isn't linked to any real experiment, and Flagsmith's API has no way to delete it.
-- The database check only sends made-up keys, which Flagsmith refuses with a 403.
+- The database check only sends made-up keys, which Flagsmith refuses with a 403. They leave lines like `Environment with api_key doctor-probe-1a2b3c4d does not exist` and `Forbidden: /api/v1/flags/` in Flagsmith's logs; after a fix, the key is `doctor-restart-probe`. Those lines come from Doctor.
 - Doctor never changes anything without an approval, and never prints your password.
 
 ## Tested with
@@ -125,7 +125,7 @@ Flagsmith 2.295.2 (official `docker-compose.yml`, `postgres:15.5-alpine`), Flags
 
 ```sh
 uv venv && uv pip install -e . pytest
-.venv/bin/python -m pytest      # 42 tests: every check, fix plan, setup-file edit and self-test outcome, against fake server states
+.venv/bin/python -m pytest      # 43 tests: every check, fix plan, setup-file edit and self-test outcome, against fake server states
 ```
 
 ## License

@@ -389,31 +389,38 @@ def check_database_speed(ctx: Context) -> CheckResult:
         f"Flagsmith issue: {ISSUE_9132}",
         f"Proposed fix in Flagsmith: {PR_9142}",
     ]
-    if jit != "on":
-        r.fix = None
-    if typical >= VERY_SLOW:
-        r.status = RED
-    elif typical >= SLOW:
-        r.status = AMBER
-    else:
+    slowest = max(times)
+    r.evidence.append(
+        "For reference: on the Doctor team's test server (official setup, JIT on), this lookup took "
+        "up to 4.5 s soon after a restart, past the SDK's limit"
+    )
+    if typical < SLOW:
         r.status = GREEN
         r.line = (
-            f"Flagsmith looks up an environment it hasn't cached in {typical:.2f} seconds, "
-            f"well inside the SDK's {SDK_TIMEOUT_SECONDS}-second limit."
+            f"When Flagsmith hasn't cached an environment, looking it up takes {typical:.2f} s, "
+            f"well inside the SDK's {SDK_TIMEOUT_SECONDS} s limit."
         )
         r.fix = None
         return r
-    cause = (
-        "The database's JIT setting is on, the default in the official setup, and that is what slows "
-        "this lookup down."
-        if jit == "on"
-        else "JIT is not the cause here, so Doctor has no safe fix for it."
+    timing = (
+        f"When Flagsmith hasn't cached an environment, looking it up takes {typical:.1f} s "
+        f"(slowest: {slowest:.1f} s). The SDK gives up sending an A/B result at {SDK_TIMEOUT_SECONDS} s."
     )
-    r.line = (
-        f"Each time Flagsmith looks up an environment it hasn't cached, it takes {typical:.1f} seconds. "
-        f"The SDK gives up sending A/B results after {SDK_TIMEOUT_SECONDS} seconds, so on a busier server "
-        f"results get sent twice or lost, and it looks like a bug in your app. {cause}"
-    )
+    if jit == "on" and typical >= VERY_SLOW:
+        r.status = RED
+        r.line = (
+            f"{timing} On a busier server, or right after a database restart, results get sent twice or "
+            "lost, and it looks like a bug in your app. The cause is the database's JIT setting, on by "
+            "default in the official setup (Flagsmith issue #9132)."
+        )
+        return r
+    r.status = AMBER
+    if jit == "on":
+        r.line = f"{timing} The database's JIT setting is on (Flagsmith issue #9132); turning it off speeds this up."
+    else:
+        r.fix = None
+        known = "JIT is off, so" if jit == "off" else "Doctor couldn't read the JIT setting, so"
+        r.line = f"{timing} {known} the cause isn't the one Doctor knows how to fix (Flagsmith issue #9132)."
     return r
 
 
