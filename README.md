@@ -125,7 +125,7 @@ Flagsmith 2.295.2 (official `docker-compose.yml`, `postgres:15.5-alpine`), Flags
 
 ```sh
 uv venv && uv pip install -e . pytest
-.venv/bin/python -m pytest      # 43 tests: every check, fix plan, setup-file edit and self-test outcome, against fake server states
+.venv/bin/python -m pytest      # 45 tests: every check, fix plan, setup-file edit and self-test outcome, against fake server states
 ```
 
 ## License
